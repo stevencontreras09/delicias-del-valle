@@ -1,7 +1,13 @@
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
 import { Cotizacion, Pedido } from '../types';
-import { formatCurrency, formatDate, formatDisplayTamano } from './formatters';
+import {
+  formatCurrency,
+  formatDate,
+  formatDisplayTamano,
+  formatSafePdfClientName,
+  parseCleanPedidoExtras,
+} from './formatters';
 import { LOGO_DELICIAS_BASE64 } from './logoBase64';
 import { ICON_DELIVERY_PNG, ICON_STORE_PNG } from './pdfIcons';
 
@@ -107,15 +113,13 @@ export function generarPdfCotizacion(cotizacion: Cotizacion): void {
   doc.setTextColor(...frambuesaColor);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('COTIZACIÓN', 135, 22);
+  doc.text('COTIZACIÓN', 135, 22.5);
 
-  doc.setTextColor(...chocolateColor);
-  doc.setFontSize(10);
-  doc.text(`N° ${cotizacion.codigo}`, 135, 28);
   doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...chocolateColor);
   doc.setFontSize(9);
-  doc.text(`Fecha: ${formatDate(cotizacion.fecha_emision)}`, 135, 34);
-  doc.text(`Validez: ${cotizacion.validez_dias} días`, 135, 39);
+  doc.text(`Fecha: ${formatDate(cotizacion.fecha_emision)}`, 135, 29.5);
+  doc.text(`Validez: ${cotizacion.validez_dias} días`, 135, 36);
 
   // Separador dorado
   doc.setDrawColor(...trigoColor);
@@ -232,11 +236,22 @@ export function generarPdfCotizacion(cotizacion: Cotizacion): void {
       if (item.relleno && !item.relleno.toLowerCase().startsWith('ningun') && !item.relleno.toLowerCase().startsWith('no aplica')) {
         descripcion += ` | Relleno: ${item.relleno}`;
       }
-      if (item.decoracion && !item.decoracion.toLowerCase().startsWith('ningun') && !item.decoracion.toLowerCase().startsWith('no aplica')) {
+      const hasDecoracion =
+        Boolean(item.decoracion) &&
+        !item.decoracion!.toLowerCase().startsWith('ningun') &&
+        !item.decoracion!.toLowerCase().startsWith('no aplica');
+      const hasEmpaque =
+        Boolean(item.empaque) &&
+        !item.empaque!.toLowerCase().startsWith('ningun') &&
+        !item.empaque!.toLowerCase().startsWith('no aplica');
+
+      if (hasDecoracion) {
         descripcion += `\n• Decoración: ${item.decoracion}`;
-      }
-      if (item.empaque && !item.empaque.toLowerCase().startsWith('ningun') && !item.empaque.toLowerCase().startsWith('no aplica')) {
-        descripcion += ` | Empaque: ${item.empaque}`;
+        if (hasEmpaque) {
+          descripcion += ` | Empaque: ${item.empaque}`;
+        }
+      } else if (hasEmpaque) {
+        descripcion += `\n• Empaque: ${item.empaque}`;
       }
       if (item.dedicatoria) descripcion += `\n• Dedicatoria: "${item.dedicatoria}"`;
       if (item.extras && item.extras.length > 0) {
@@ -508,7 +523,7 @@ export function generarPdfCotizacion(cotizacion: Cotizacion): void {
   doc.setTextColor(120, 120, 120);
   doc.text('* Las solicitudes de cambio de fecha quedan sujetas a disponibilidad de agenda. El crédito asignado tiene vigencia máxima de 30 días.', 14, tableFinalY);
 
-  // Pie de Página en todas las páginas generadas
+  // Pie de Página en todas las páginas generadas (con código interno discreto - Opción A)
   const totalPages = (doc as any).internal.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
@@ -518,10 +533,18 @@ export function generarPdfCotizacion(cotizacion: Cotizacion): void {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.text('¡Gracias por elegir la repostería artesanal de Delicias del Valle! Elaborado con ingredientes 100% naturales.', 105, 293, { align: 'center' });
+
+    if (cotizacion.codigo) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.3);
+      doc.setTextColor(...trigoColor);
+      doc.text(cotizacion.codigo, 205, 293, { align: 'right' });
+    }
   }
 
-  // Guardar archivo
-  descargarPdfSeguro(doc, `Cotizacion_${cotizacion.codigo}_Delicias_del_Valle.pdf`);
+  // Guardar archivo con el nombre del cliente para no exponer el código interno
+  const clienteCotSlug = formatSafePdfClientName(cotizacion.cliente_nombre);
+  descargarPdfSeguro(doc, `Cotizacion_${clienteCotSlug}_Delicias_del_Valle.pdf`);
 }
 
 /**
@@ -540,8 +563,8 @@ export function generarPdfPedido(pedido: Pedido): void {
   const cremaColor: [number, number, number] = [253, 244, 224];
   const verdeColor: [number, number, number] = [16, 122, 64];
 
-  // Barra superior
-  doc.setFillColor(...chocolateColor);
+  // Encabezado superior con barra frambuesa (mismo estilo limpio que Cotizaciones)
+  doc.setFillColor(...frambuesaColor);
   doc.rect(0, 0, 210, 8, 'F');
 
   // Membrete con Logo Oficial
@@ -567,37 +590,22 @@ export function generarPdfPedido(pedido: Pedido): void {
   doc.text('Tel / WhatsApp: +1 (849) 522-9264', 46, 33);
   doc.text('Instagram: @deliciasdelvalle', 46, 38);
 
-  // Recuadro Factura
+  // Recuadro Factura (mismo formato elegante que Cotizaciones)
   doc.setFillColor(...cremaColor);
   doc.roundedRect(130, 14, 66, 28, 3, 3, 'F');
-  doc.setDrawColor(...frambuesaColor);
+  doc.setDrawColor(...trigoColor);
   doc.roundedRect(130, 14, 66, 28, 3, 3, 'D');
 
   doc.setTextColor(...frambuesaColor);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12.5);
-  doc.text('ORDEN / FACTURA', 135, 21.5);
+  doc.setFontSize(13);
+  doc.text('FACTURA', 135, 22.5);
 
-  doc.setTextColor(...chocolateColor);
-  doc.setFontSize(10);
-  doc.text(`N° ${pedido.numero_factura}`, 135, 27.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Fecha Pedido: ${formatDate(pedido.fecha_pedido)}`, 135, 33);
-
-  // Badge de Estado
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  if (pedido.estado === 'entregado') {
-    doc.setTextColor(...frambuesaColor);
-  } else if (pedido.estado === 'listo') {
-    doc.setTextColor(...verdeColor);
-  } else if (pedido.estado === 'en_produccion') {
-    doc.setTextColor(2, 132, 199);
-  } else {
-    doc.setTextColor(217, 119, 6);
-  }
-  doc.text(`Estado: ${pedido.estado.toUpperCase()}`, 135, 38.5);
+  doc.setTextColor(...chocolateColor);
+  doc.setFontSize(9);
+  doc.text(`Fecha: ${formatDate(pedido.fecha_pedido)}`, 135, 29.5);
+  doc.text(`Entrega: ${formatDate(pedido.fecha_entrega)}`, 135, 36);
 
   // Línea divisoria
   doc.setDrawColor(...trigoColor);
@@ -662,12 +670,6 @@ export function generarPdfPedido(pedido: Pedido): void {
       doc.text(`Ref: ${refCorta}`, 110, 72);
       tableStartY = 78;
     }
-    if (pedido.repartidor_nombre) {
-      const telRep = pedido.repartidor_telefono ? ` (${pedido.repartidor_telefono})` : '';
-      const repY = pedido.punto_referencia ? 77 : 72;
-      doc.text(`Repartidor: ${pedido.repartidor_nombre}${telRep}`, 110, repY);
-      tableStartY = repY + 6;
-    }
   } else {
     doc.text('Modalidad:', 110, 62);
     try {
@@ -680,7 +682,7 @@ export function generarPdfPedido(pedido: Pedido): void {
     doc.text('Retiro en Taller', 133, 62);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(60, 60, 60);
-    doc.text('Ubicación: Taller Central Delicias del Valle', 110, 67);
+    doc.text('Ubicación: Taller Delicias del Valle', 110, 67);
     tableStartY = 74;
   }
 
@@ -688,14 +690,33 @@ export function generarPdfPedido(pedido: Pedido): void {
     tableStartY = 74;
   }
 
-  // Tabla de Productos con Especificaciones Completas
+  // Concepto / Descripción general (igual que en Cotizaciones)
+  if (pedido.descripcion) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(...chocolateColor);
+    doc.text(`Concepto / Descripción: ${pedido.descripcion.substring(0, 90)}`, 14, tableStartY + 2);
+    tableStartY += 6;
+  }
+
+  // Tabla de Productos (Mismo formato simplificado y limpio que Cotizaciones, sin variables internas)
   const tableData = pedido.items.map((item, index) => {
     let descripcion = '';
-    const isExtra = item.es_extra || (!item.receta_id && (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) || Boolean(item.extras_texto?.toLowerCase().includes('extra'))));
+    const rawClean = (item.extras_texto || '').replace(/<!--costo_meta:.*?-->/g, '').trim();
+    const isExtra =
+      item.es_extra ||
+      (!item.receta_id &&
+        (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) ||
+          rawClean.toLowerCase() === 'extra de la orden'));
+
     if (isExtra) {
       descripcion = `[EXTRA DE LA ORDEN] ${item.receta_nombre}`;
-      if (item.dedicatoria) descripcion += `\n• Detalle / Dedicatoria: "${item.dedicatoria}"`;
+      if (item.dedicatoria) {
+        descripcion += `\n• Detalle / Dedicatoria: "${item.dedicatoria}"`;
+      }
     } else {
+      const { empaque, extrasLimpias } = parseCleanPedidoExtras(item.extras_texto, item.empaque);
+
       descripcion = `${item.receta_nombre}\n• Tamaño: ${formatDisplayTamano(item.tamano_porciones)}`;
       if (
         item.masa_base &&
@@ -711,23 +732,24 @@ export function generarPdfPedido(pedido: Pedido): void {
       ) {
         descripcion += ` | Relleno: ${item.relleno}`;
       }
-      if (
-        item.decoracion &&
-        !item.decoracion.toLowerCase().startsWith('ningun') &&
-        !item.decoracion.toLowerCase().startsWith('no aplica')
-      ) {
+
+      const hasDecoracion =
+        Boolean(item.decoracion) &&
+        !item.decoracion!.toLowerCase().startsWith('ningun') &&
+        !item.decoracion!.toLowerCase().startsWith('no aplica');
+
+      if (hasDecoracion) {
         descripcion += `\n• Decoración: ${item.decoracion}`;
+        if (empaque) {
+          descripcion += ` | Empaque: ${empaque}`;
+        }
+      } else if (empaque) {
+        descripcion += `\n• Empaque: ${empaque}`;
       }
-      if (
-        item.empaque &&
-        !item.empaque.toLowerCase().startsWith('ningun') &&
-        !item.empaque.toLowerCase().startsWith('no aplica')
-      ) {
-        descripcion += ` | Empaque: ${item.empaque}`;
-      }
+
       if (item.dedicatoria) descripcion += `\n• Dedicatoria: "${item.dedicatoria}"`;
-      if (item.extras_texto && !item.extras_texto.toLowerCase().includes('extra de la orden')) {
-        descripcion += `\n• Extras: ${item.extras_texto}`;
+      if (extrasLimpias) {
+        descripcion += `\n• Extras: ${extrasLimpias}`;
       }
     }
 
@@ -742,7 +764,7 @@ export function generarPdfPedido(pedido: Pedido): void {
 
   doc.autoTable({
     startY: tableStartY,
-    head: [['#', 'Producto / Especificaciones', 'Cant.', 'Precio Unit.', 'Subtotal']],
+    head: [['#', 'Descripción y Especificaciones', 'Cant.', 'Precio Unit.', 'Subtotal']],
     body: tableData,
     theme: 'grid',
     headStyles: {
@@ -856,18 +878,30 @@ export function generarPdfPedido(pedido: Pedido): void {
     doc.text('• Conservar el pastel en refrigeración hasta el consumo.', 18, finalY + 30.5);
   }
 
-  // Footer
-  doc.setFillColor(...chocolateColor);
-  doc.rect(0, 287, 210, 10, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(
-    'Delicias del Valle | Calidad Artesanal en Cada Bocado • Comprobante Oficial de Pedido',
-    105,
-    293,
-    { align: 'center' }
-  );
+  // Footer en todas las páginas con código interno discreto (Opción A)
+  const totalPages = (doc as any).internal.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFillColor(...chocolateColor);
+    doc.rect(0, 287, 210, 10, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(
+      'Delicias del Valle | Calidad Artesanal en Cada Bocado • Comprobante Oficial de Pedido',
+      105,
+      293,
+      { align: 'center' }
+    );
 
-  descargarPdfSeguro(doc, `Factura_${pedido.numero_factura}_Delicias_del_Valle.pdf`);
+    if (pedido.numero_factura) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.3);
+      doc.setTextColor(...trigoColor);
+      doc.text(pedido.numero_factura, 205, 293, { align: 'right' });
+    }
+  }
+
+  const clientePedSlug = formatSafePdfClientName(pedido.cliente_nombre);
+  descargarPdfSeguro(doc, `Factura_${clientePedSlug}_Delicias_del_Valle.pdf`);
 }

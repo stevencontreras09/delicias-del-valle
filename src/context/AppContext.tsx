@@ -31,6 +31,13 @@ import {
   INITIAL_ZONAS_DELIVERY,
 } from '../utils/initialData';
 import { calcularCostoUnitarioBase } from '../utils/calculations';
+import {
+  formatCodigoCotizacion,
+  formatNumeroFactura,
+  normalizeCodigoCotizacion,
+  normalizeNumeroFactura,
+  normalizeDocumentRefsInText,
+} from '../utils/formatters';
 import { playSuccessChime, playNotificationChime } from '../utils/kitchenAudio';
 import confetti from 'canvas-confetti';
 import {
@@ -360,9 +367,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (saved) {
       try {
         const parsed: Cotizacion[] = JSON.parse(saved);
-        // Filtrar datos ficticios antiguos
-        const clean = parsed.filter(c => !c.codigo.includes('COT-2026-001') && !c.codigo.includes('COT-2026-002'));
-        return clean;
+        return parsed.map((c) => ({
+          ...c,
+          codigo: normalizeCodigoCotizacion(c.codigo, c.id),
+        }));
       } catch {}
     }
     return [];
@@ -373,9 +381,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (saved) {
       try {
         const parsed: Pedido[] = JSON.parse(saved);
-        // Filtrar datos ficticios antiguos
-        const clean = parsed.filter(p => !p.numero_factura.includes('FAC-2026-001') && !p.numero_factura.includes('FAC-2026-002'));
-        return clean;
+        return parsed.map((p) => ({
+          ...p,
+          numero_factura: normalizeNumeroFactura(p.numero_factura, p.id),
+          pagos: Array.isArray(p.pagos)
+            ? p.pagos.map((pg) => ({
+                ...pg,
+                referencia: normalizeDocumentRefsInText(pg.referencia),
+              }))
+            : p.pagos,
+        }));
       } catch {}
     }
     return [];
@@ -948,18 +963,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (dbCotizaciones) {
           setCotizaciones((prev) => {
             const map = new Map<string, Cotizacion>();
-            dbCotizaciones.forEach((c) => map.set(c.codigo, c));
+            const idSet = new Set<number>();
+            dbCotizaciones.forEach((c) => {
+              const norm = { ...c, codigo: normalizeCodigoCotizacion(c.codigo, c.id) };
+              map.set(norm.codigo, norm);
+              if (norm.id) idSet.add(norm.id);
+            });
             const now = Date.now();
             // Preservar cotizaciones locales creadas o modificadas recientemente (< 60s) en móviles
             prev.forEach((local) => {
-              const isRecent = local.created_at && (now - new Date(local.created_at).getTime() < 35000);
-              const pendingEdit = pendingCotizacionEditsRef.current.get(local.id) || pendingCotizacionEditsRef.current.get(local.codigo);
+              const normLocal = { ...local, codigo: normalizeCodigoCotizacion(local.codigo, local.id) };
+              const isRecent = normLocal.created_at && (now - new Date(normLocal.created_at).getTime() < 35000);
+              const pendingEdit = pendingCotizacionEditsRef.current.get(normLocal.id) || pendingCotizacionEditsRef.current.get(normLocal.codigo) || pendingCotizacionEditsRef.current.get(local.codigo);
               const isLocallyModified = pendingEdit && (now - pendingEdit.timestamp < 60000);
 
               if (isLocallyModified && pendingEdit) {
-                map.set(local.codigo, pendingEdit.cotizacion);
-              } else if (!map.has(local.codigo) && isRecent) {
-                map.set(local.codigo, local);
+                const normPending = {
+                  ...pendingEdit.cotizacion,
+                  codigo: normalizeCodigoCotizacion(pendingEdit.cotizacion.codigo, pendingEdit.cotizacion.id),
+                };
+                map.set(normPending.codigo, normPending);
+              } else if (!map.has(normLocal.codigo) && !idSet.has(normLocal.id) && isRecent) {
+                map.set(normLocal.codigo, normLocal);
               }
             });
             return Array.from(map.values()).sort((a, b) => b.id - a.id);
@@ -968,18 +993,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (dbPedidos) {
           setPedidos((prev) => {
             const map = new Map<string, Pedido>();
-            dbPedidos.forEach((p) => map.set(p.numero_factura, p));
+            const idSet = new Set<number>();
+            dbPedidos.forEach((p) => {
+              const norm = { ...p, numero_factura: normalizeNumeroFactura(p.numero_factura, p.id) };
+              map.set(norm.numero_factura, norm);
+              if (norm.id) idSet.add(norm.id);
+            });
             const now = Date.now();
             // Preservar pedidos locales creados o con cambios recientes de estado (< 60s) en móviles
             prev.forEach((local) => {
-              const isRecent = local.created_at && (now - new Date(local.created_at).getTime() < 35000);
-              const pendingEdit = pendingPedidoEditsRef.current.get(local.id) || pendingPedidoEditsRef.current.get(local.numero_factura);
+              const normLocal = { ...local, numero_factura: normalizeNumeroFactura(local.numero_factura, local.id) };
+              const isRecent = normLocal.created_at && (now - new Date(normLocal.created_at).getTime() < 35000);
+              const pendingEdit = pendingPedidoEditsRef.current.get(normLocal.id) || pendingPedidoEditsRef.current.get(normLocal.numero_factura) || pendingPedidoEditsRef.current.get(local.numero_factura);
               const isLocallyModified = pendingEdit && (now - pendingEdit.timestamp < 60000);
 
               if (isLocallyModified && pendingEdit) {
-                map.set(local.numero_factura, pendingEdit.pedido);
-              } else if (!map.has(local.numero_factura) && isRecent) {
-                map.set(local.numero_factura, local);
+                const normPending = {
+                  ...pendingEdit.pedido,
+                  numero_factura: normalizeNumeroFactura(pendingEdit.pedido.numero_factura, pendingEdit.pedido.id),
+                };
+                map.set(normPending.numero_factura, normPending);
+              } else if (!map.has(normLocal.numero_factura) && !idSet.has(normLocal.id) && isRecent) {
+                map.set(normLocal.numero_factura, normLocal);
               }
             });
             return Array.from(map.values()).sort((a, b) => b.id - a.id);
@@ -1691,9 +1726,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addCotizacion = async (
     data: Omit<Cotizacion, 'id' | 'codigo' | 'created_at'>
   ): Promise<Cotizacion | null> => {
-    const nextId = cotizaciones.length > 0 ? Math.max(...cotizaciones.map((c) => c.id)) + 1 : 1;
-    const year = new Date().getFullYear();
-    const codigo = `COT-${year}-${String(nextId).padStart(3, '0')}`;
+    const maxCotNum = cotizaciones.reduce((max, c) => {
+      const m = c.codigo?.match(/^DV-(\d+)$/i);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return Math.max(max, c.id || 0, isNaN(num) ? 0 : num);
+    }, 0);
+    const nextId = maxCotNum + 1;
+    const codigo = formatCodigoCotizacion(nextId);
 
     const newCotizacion: Cotizacion = {
       ...data,
@@ -2032,9 +2071,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addPedidoDirecto = (
     data: Omit<Pedido, 'id' | 'numero_factura' | 'saldo_pendiente' | 'created_at'>
   ): Pedido => {
-    const nextId = pedidos.length > 0 ? Math.max(...pedidos.map((p) => p.id)) + 1 : 1;
-    const year = new Date().getFullYear();
-    const numero_factura = `FAC-${year}-${String(nextId).padStart(3, '0')}`;
+    const maxPedNum = pedidos.reduce((max, p) => {
+      const m = p.numero_factura?.match(/^DV[FB]-(\d+)$/i);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return Math.max(max, p.id || 0, isNaN(num) ? 0 : num);
+    }, 0);
+    const nextId = maxPedNum + 1;
+    const numero_factura = formatNumeroFactura(nextId);
     const saldo_pendiente = Math.max(0, data.total - data.anticipo_pagado);
 
     const newPedido: Pedido = {
@@ -2106,9 +2149,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cot = cotizaciones.find((c) => c.id === cotizacionId);
     if (!cot) throw new Error('Cotización no encontrada');
 
-    const nextId = pedidos.length > 0 ? Math.max(...pedidos.map((p) => p.id)) + 1 : 1;
-    const year = new Date().getFullYear();
-    const numero_factura = `FAC-${year}-${String(nextId).padStart(3, '0')}`;
+    const maxPedNum = pedidos.reduce((max, p) => {
+      const m = p.numero_factura?.match(/^DV[FB]-(\d+)$/i);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return Math.max(max, p.id || 0, isNaN(num) ? 0 : num);
+    }, 0);
+    const nextId = maxPedNum + 1;
+    const numero_factura = formatNumeroFactura(nextId);
     const saldo_pendiente = Math.max(0, cot.total - anticipo);
 
     const pedidoItems = cot.items.map((item) => ({
@@ -2888,8 +2935,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       factor_receta: 1,
     }));
 
-    const nextId = pedidos.length > 0 ? Math.max(...pedidos.map((p) => p.id)) + 1 : 1;
-    const numero_factura = `BAZAR-${bz.fecha.replace(/-/g, '')}-${nextId.toString().padStart(3, '0')}`;
+    const maxPedNum = pedidos.reduce((max, p) => {
+      const m = p.numero_factura?.match(/^DV[FB]-(\d+)$/i);
+      const num = m ? parseInt(m[1], 10) : 0;
+      return Math.max(max, p.id || 0, isNaN(num) ? 0 : num);
+    }, 0);
+    const nextId = maxPedNum + 1;
+    const numero_factura = `DVB-${nextId.toString().padStart(3, '0')}`;
 
     const pagosBazar: PagoRegistro[] = [];
     if (ventasEfectivo > 0) {

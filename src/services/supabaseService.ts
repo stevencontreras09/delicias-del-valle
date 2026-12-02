@@ -1,5 +1,6 @@
 import { getSupabaseClient } from '../utils/supabaseClient';
 import { Insumo, Merma, Receta, Cotizacion, Pedido, Usuario, Cliente, FormatoPresentacion, ZonaDelivery, QuoteCustomOptions, BazaarEvent, CatalogProductItem, CatalogOrderRequest } from '../types';
+import { normalizeCodigoCotizacion, normalizeNumeroFactura, normalizeDocumentRefsInText } from '../utils/formatters';
 
 export interface SyncResult {
   success: boolean;
@@ -295,9 +296,10 @@ export async function fetchAllFromSupabase(): Promise<{
         }
       }
 
+      const normalizedCotCodigo = normalizeCodigoCotizacion(c.codigo, Number(c.id));
       return {
         id: Number(c.id),
-        codigo: c.codigo,
+        codigo: normalizedCotCodigo,
         descripcion: descripcion || undefined,
         cliente_nombre: c.cliente_nombre,
         cliente_telefono: c.cliente_telefono,
@@ -313,12 +315,12 @@ export async function fetchAllFromSupabase(): Promise<{
         tipo_despacho: (c.tipo_despacho as any) || (Number(c.costo_delivery || c.costo_envio || 0) > 0 ? 'delivery' : 'retiro'),
         zona_delivery_id: c.zona_delivery_id ? Number(c.zona_delivery_id) : undefined,
         costo_delivery: Number(c.costo_delivery ?? c.costo_envio ?? 0),
-        direccion_entrega: c.direccion_entrega || ubicacionesMeta.cotizaciones[String(c.id)]?.direccion_entrega || ubicacionesMeta.cotizaciones[c.codigo]?.direccion_entrega || '',
-        punto_referencia: c.punto_referencia || ubicacionesMeta.cotizaciones[String(c.id)]?.punto_referencia || ubicacionesMeta.cotizaciones[c.codigo]?.punto_referencia || '',
+        direccion_entrega: c.direccion_entrega || ubicacionesMeta.cotizaciones[String(c.id)]?.direccion_entrega || ubicacionesMeta.cotizaciones[normalizedCotCodigo]?.direccion_entrega || ubicacionesMeta.cotizaciones[c.codigo]?.direccion_entrega || '',
+        punto_referencia: c.punto_referencia || ubicacionesMeta.cotizaciones[String(c.id)]?.punto_referencia || ubicacionesMeta.cotizaciones[normalizedCotCodigo]?.punto_referencia || ubicacionesMeta.cotizaciones[c.codigo]?.punto_referencia || '',
         repartidor_nombre: c.repartidor_nombre || '',
         repartidor_telefono: c.repartidor_telefono || '',
         direccion_confirmada: Boolean(c.direccion_confirmada),
-        maps_url: c.maps_url || ubicacionesMeta.cotizaciones[String(c.id)]?.maps_url || ubicacionesMeta.cotizaciones[c.codigo]?.maps_url || undefined,
+        maps_url: c.maps_url || ubicacionesMeta.cotizaciones[String(c.id)]?.maps_url || ubicacionesMeta.cotizaciones[normalizedCotCodigo]?.maps_url || ubicacionesMeta.cotizaciones[c.codigo]?.maps_url || undefined,
         metodo_pago: c.metodo_pago || 'transferencia',
         pago_delivery: c.pago_delivery || (c.cobro_delivery_al_recibir ? 'efectivo_aparte' : 'completo'),
         cobro_delivery_al_recibir: Boolean(c.cobro_delivery_al_recibir || c.pago_delivery === 'efectivo_aparte'),
@@ -383,10 +385,12 @@ export async function fetchAllFromSupabase(): Promise<{
     };
   });
 
-    const pedidos: Pedido[] = (pedidosDb || []).map((p: any) => ({
+    const pedidos: Pedido[] = (pedidosDb || []).map((p: any) => {
+      const normalizedFactura = normalizeNumeroFactura(p.numero_factura, Number(p.id));
+      return {
       id: Number(p.id),
       cotizacion_id: p.cotizacion_id ? Number(p.cotizacion_id) : undefined,
-      numero_factura: p.numero_factura,
+      numero_factura: normalizedFactura,
       cliente_nombre: p.cliente_nombre,
       cliente_telefono: p.cliente_telefono,
       fecha_pedido: p.fecha_pedido,
@@ -405,11 +409,11 @@ export async function fetchAllFromSupabase(): Promise<{
       tipo_despacho: (p.tipo_despacho as any) || (p.tipo_entrega === 'domicilio' ? 'delivery' : 'retiro'),
       zona_delivery_id: p.zona_delivery_id ? Number(p.zona_delivery_id) : undefined,
       costo_delivery: Number(p.costo_delivery ?? p.costo_envio ?? 0),
-      punto_referencia: p.punto_referencia || ubicacionesMeta.pedidos[String(p.id)]?.punto_referencia || ubicacionesMeta.pedidos[p.numero_factura]?.punto_referencia || '',
+      punto_referencia: p.punto_referencia || ubicacionesMeta.pedidos[String(p.id)]?.punto_referencia || ubicacionesMeta.pedidos[normalizedFactura]?.punto_referencia || ubicacionesMeta.pedidos[p.numero_factura]?.punto_referencia || '',
       repartidor_nombre: p.repartidor_nombre || '',
       repartidor_telefono: p.repartidor_telefono || '',
       cobro_delivery_al_recibir: Boolean(p.cobro_delivery_al_recibir),
-      maps_url: p.maps_url || ubicacionesMeta.pedidos[String(p.id)]?.maps_url || ubicacionesMeta.pedidos[p.numero_factura]?.maps_url || undefined,
+      maps_url: p.maps_url || ubicacionesMeta.pedidos[String(p.id)]?.maps_url || ubicacionesMeta.pedidos[normalizedFactura]?.maps_url || ubicacionesMeta.pedidos[p.numero_factura]?.maps_url || undefined,
       created_at: p.created_at || new Date().toISOString(),
       items: (p.pedido_items || []).map((item: any) => {
         const isExtra = !item.receta_id && (
@@ -465,11 +469,12 @@ export async function fetchAllFromSupabase(): Promise<{
         pedido_id: Number(pago.pedido_id),
         monto: Number(pago.monto),
         metodo: pago.metodo,
-        referencia: pago.referencia || '',
+        referencia: normalizeDocumentRefsInText(pago.referencia || ''),
         tipo_pago: pago.tipo_pago,
         fecha: pago.fecha,
       })),
-    }));
+    };
+    });
 
     const mermas: Merma[] = (mermasDb || []).map((m: any) => ({
       id: Number(m.id),

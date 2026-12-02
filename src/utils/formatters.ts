@@ -82,3 +82,135 @@ export function formatDisplayTamano(tamano?: string): string {
     .replace(/\s*\[Estándar(?:\s*[\d\.]*x?)?\]/gi, '')
     .trim();
 }
+
+/**
+ * Genera el código corporativo para cotizaciones: DV-001
+ */
+export function formatCodigoCotizacion(secuencia: number): string {
+  return `DV-${String(secuencia).padStart(3, '0')}`;
+}
+
+/**
+ * Genera el número de factura corporativo para pedidos: DVF-001
+ */
+export function formatNumeroFactura(secuencia: number): string {
+  return `DVF-${String(secuencia).padStart(3, '0')}`;
+}
+
+/**
+ * Normaliza códigos antiguos de cotización (ej. COT-2026-006 -> DV-006)
+ */
+export function normalizeCodigoCotizacion(codigo?: string | null, fallbackId?: number): string {
+  if (!codigo) {
+    return fallbackId ? formatCodigoCotizacion(fallbackId) : 'DV-001';
+  }
+  const trimmed = codigo.trim();
+  if (/^DV-\d+$/i.test(trimmed)) {
+    const num = parseInt(trimmed.split('-')[1], 10);
+    return formatCodigoCotizacion(isNaN(num) ? (fallbackId || 1) : num);
+  }
+  const legacyMatch = trimmed.match(/^COT-(?:\d{4}-)?(\d+)$/i);
+  if (legacyMatch) {
+    return formatCodigoCotizacion(parseInt(legacyMatch[1], 10));
+  }
+  return trimmed;
+}
+
+/**
+ * Normaliza números de factura antiguos (ej. FAC-2026-014 -> DVF-014, BAZAR-20261202-015 -> DVB-015)
+ */
+export function normalizeNumeroFactura(numeroFactura?: string | null, fallbackId?: number): string {
+  if (!numeroFactura) {
+    return fallbackId ? formatNumeroFactura(fallbackId) : 'DVF-001';
+  }
+  const trimmed = numeroFactura.trim();
+  if (/^DVF-\d+$/i.test(trimmed)) {
+    const num = parseInt(trimmed.split('-')[1], 10);
+    return formatNumeroFactura(isNaN(num) ? (fallbackId || 1) : num);
+  }
+  const legacyFac = trimmed.match(/^(?:FAC|PED)-(?:\d{4}-)?(\d+)$/i);
+  if (legacyFac) {
+    return formatNumeroFactura(parseInt(legacyFac[1], 10));
+  }
+  const legacyBazar = trimmed.match(/^BAZAR-\d+-(\d+)$/i);
+  if (legacyBazar) {
+    return `DVB-${String(parseInt(legacyBazar[1], 10)).padStart(3, '0')}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Reemplaza referencias antiguas COT-YYYY-NNN o FAC-YYYY-NNN dentro de textos de notas o pagos
+ */
+export function normalizeDocumentRefsInText(text?: string | null): string {
+  if (!text) return '';
+  return text
+    .replace(/\bCOT-(?:\d{4}-)?(\d+)\b/gi, (_, num) => formatCodigoCotizacion(parseInt(num, 10)))
+    .replace(/\bFAC-(?:\d{4}-)?(\d+)\b/gi, (_, num) => formatNumeroFactura(parseInt(num, 10)));
+}
+
+/**
+ * Limpia el nombre del cliente para usarlo de forma segura en nombres de archivo PDF
+ */
+export function formatSafePdfClientName(clienteNombre?: string | null): string {
+  const base = (clienteNombre || 'Cliente')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return base || 'Cliente';
+}
+
+/**
+ * Extrae el empaque y los extras reales orientados al cliente desde extras_texto de un pedido,
+ * ocultando variables internas de receta (gramajes/unidades de insumos) y metadatos de costos.
+ */
+export function parseCleanPedidoExtras(
+  extrasTexto?: string | null,
+  empaqueDirecto?: string | null
+): { empaque?: string; extrasLimpias?: string } {
+  const raw = (extrasTexto || '').replace(/<!--costo_meta:.*?-->/g, '').trim();
+  let empaque =
+    empaqueDirecto &&
+    !empaqueDirecto.toLowerCase().startsWith('ningun') &&
+    !empaqueDirecto.toLowerCase().startsWith('no aplica')
+      ? empaqueDirecto.trim()
+      : undefined;
+
+  if (!raw) {
+    return { empaque, extrasLimpias: undefined };
+  }
+
+  const parts = raw
+    .split('|')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const clientExtras: string[] = [];
+  for (const part of parts) {
+    if (/^empaque\s*:/i.test(part)) {
+      const empVal = part.replace(/^empaque\s*:\s*/i, '').trim();
+      if (
+        !empaque &&
+        empVal &&
+        !empVal.toLowerCase().startsWith('ningun') &&
+        !empVal.toLowerCase().startsWith('no aplica')
+      ) {
+        empaque = empVal;
+      }
+      continue;
+    }
+    if (/^variables\s*:/i.test(part)) {
+      continue;
+    }
+    if (part.toLowerCase() === 'extra de la orden') {
+      continue;
+    }
+    clientExtras.push(part);
+  }
+
+  return {
+    empaque,
+    extrasLimpias: clientExtras.length > 0 ? clientExtras.join(', ') : undefined,
+  };
+}

@@ -1,5 +1,5 @@
 import { Pedido, Cotizacion } from '../types';
-import { formatCurrency, formatDate, formatDisplayTamano } from './formatters';
+import { formatCurrency, formatDate, formatDisplayTamano, parseCleanPedidoExtras } from './formatters';
 
 /**
  * Normaliza números telefónicos para WhatsApp en República Dominicana / Internacional.
@@ -115,7 +115,8 @@ export function generateOrderWhatsAppUrl(pedido: Pedido): string {
         lines.push(`   - Detalle / Dedicatoria: "${item.dedicatoria}"`);
       }
     } else {
-      lines.push(`• *${item.cantidad}x ${item.receta_nombre}* (${item.tamano_porciones})`);
+      const { empaque, extrasLimpias } = parseCleanPedidoExtras(item.extras_texto, item.empaque);
+      lines.push(`• *${item.cantidad}x ${item.receta_nombre}* (${formatDisplayTamano(item.tamano_porciones)})`);
       if (
         item.masa_base &&
         !item.masa_base.toLowerCase().startsWith('ningun') &&
@@ -135,20 +136,16 @@ export function generateOrderWhatsAppUrl(pedido: Pedido): string {
         !item.decoracion.toLowerCase().startsWith('ningun') &&
         !item.decoracion.toLowerCase().startsWith('no aplica')
       ) {
-        lines.push(`   - Cobertura: ${item.decoracion}`);
+        lines.push(`   - Decoración: ${item.decoracion}`);
       }
-      if (
-        item.empaque &&
-        !item.empaque.toLowerCase().startsWith('ningun') &&
-        !item.empaque.toLowerCase().startsWith('no aplica')
-      ) {
-        lines.push(`   - Empaque: ${item.empaque}`);
+      if (empaque) {
+        lines.push(`   - Empaque: ${empaque}`);
       }
       if (item.dedicatoria) {
         lines.push(`   - Dedicatoria: "${item.dedicatoria}"`);
       }
-      if (item.extras_texto && !item.extras_texto.toLowerCase().includes('extra de la orden')) {
-        lines.push(`   - Adicionales: ${item.extras_texto}`);
+      if (extrasLimpias) {
+        lines.push(`   - Extras: ${extrasLimpias}`);
       }
     }
   });

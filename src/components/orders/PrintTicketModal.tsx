@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Pedido } from '../../types';
 import { Modal } from '../ui/Modal';
-import { formatCurrency, formatDate, formatDisplayTamano } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatDisplayTamano, parseCleanPedidoExtras } from '../../utils/formatters';
 import { Printer, Receipt, FileText, Sparkles } from 'lucide-react';
 
 export type PrintFormat = '80mm' | '58mm' | 'hoja';
@@ -486,7 +486,9 @@ function buildPrintHtml(pedido: Pedido, format: PrintFormat): string {
     ${pedido.items
       .map(
         (item) => {
-          const isExtra = item.es_extra || (!item.receta_id && (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) || Boolean(item.extras_texto?.toLowerCase().includes('extra'))));
+          const rawClean = (item.extras_texto || '').replace(/<!--costo_meta:.*?-->/g, '').trim();
+          const isExtra = item.es_extra || (!item.receta_id && (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) || rawClean.toLowerCase() === 'extra de la orden'));
+          const { empaque, extrasLimpias } = parseCleanPedidoExtras(item.extras_texto, item.empaque);
           return `
       <div style="margin-bottom: 5px;">
         <div class="flex font-bold">
@@ -495,12 +497,12 @@ function buildPrintHtml(pedido: Pedido, format: PrintFormat): string {
         </div>
         <div class="item-specs">
           ${isExtra ? '<div>• Extra de la orden</div>' : `
-            <div>• Porciones: ${formatDisplayTamano(item.tamano_porciones)}</div>
-            ${item.masa_base && !item.masa_base.toLowerCase().startsWith('no aplica') ? `<div>• Masa: ${item.masa_base}</div>` : ''}
-            ${item.relleno && !item.relleno.toLowerCase().startsWith('no aplica') ? `<div>• Relleno: ${item.relleno}</div>` : ''}
-            ${item.decoracion && !item.decoracion.toLowerCase().startsWith('no aplica') ? `<div>• Cobertura: ${item.decoracion}</div>` : ''}
-            ${item.empaque && !item.empaque.toLowerCase().startsWith('no aplica') && !item.empaque.toLowerCase().startsWith('ningun') ? `<div>• Empaque: ${item.empaque}</div>` : ''}
-            ${item.extras_texto && !item.extras_texto.toLowerCase().includes('extra de la orden') ? `<div>• Extras: ${item.extras_texto}</div>` : ''}
+            <div>• Tamaño: ${formatDisplayTamano(item.tamano_porciones)}</div>
+            ${item.masa_base && !item.masa_base.toLowerCase().startsWith('no aplica') && !item.masa_base.toLowerCase().startsWith('ningun') ? `<div>• Masa: ${item.masa_base}</div>` : ''}
+            ${item.relleno && !item.relleno.toLowerCase().startsWith('no aplica') && !item.relleno.toLowerCase().startsWith('ningun') ? `<div>• Relleno: ${item.relleno}</div>` : ''}
+            ${item.decoracion && !item.decoracion.toLowerCase().startsWith('no aplica') && !item.decoracion.toLowerCase().startsWith('ningun') ? `<div>• Decoración: ${item.decoracion}</div>` : ''}
+            ${empaque ? `<div>• Empaque: ${empaque}</div>` : ''}
+            ${extrasLimpias ? `<div>• Extras: ${extrasLimpias}</div>` : ''}
           `}
           ${item.dedicatoria ? `<div class="dedicatoria">Dedicatoria: "${item.dedicatoria}"</div>` : ''}
         </div>
@@ -986,7 +988,9 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({
                 </div>
 
                 {pedido.items.map((item, idx) => {
-                  const isExtra = item.es_extra || (!item.receta_id && (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) || Boolean(item.extras_texto?.toLowerCase().includes('extra'))));
+                  const rawClean = (item.extras_texto || '').replace(/<!--costo_meta:.*?-->/g, '').trim();
+                  const isExtra = item.es_extra || (!item.receta_id && (Boolean(item.tamano_porciones?.toLowerCase().includes('extra')) || rawClean.toLowerCase() === 'extra de la orden'));
+                  const { empaque, extrasLimpias } = parseCleanPedidoExtras(item.extras_texto, item.empaque);
                   return (
                   <div key={idx} className="space-y-0.5 text-[11px]">
                     <div className="flex justify-between font-bold">
@@ -1000,12 +1004,12 @@ export const PrintTicketModal: React.FC<PrintTicketModalProps> = ({
                         <div>• Extra de la orden</div>
                       ) : (
                         <>
-                          <div>• Porciones: {formatDisplayTamano(item.tamano_porciones)}</div>
-                          {item.masa_base && !item.masa_base.toLowerCase().startsWith('no aplica') && <div>• Masa: {item.masa_base}</div>}
-                          {item.relleno && !item.relleno.toLowerCase().startsWith('no aplica') && <div>• Relleno: {item.relleno}</div>}
-                          {item.decoracion && !item.decoracion.toLowerCase().startsWith('no aplica') && <div>• Cobertura: {item.decoracion}</div>}
-                          {item.empaque && !item.empaque.toLowerCase().startsWith('no aplica') && !item.empaque.toLowerCase().startsWith('ningun') && <div>• Empaque: {item.empaque}</div>}
-                          {item.extras_texto && !item.extras_texto.toLowerCase().includes('extra de la orden') && <div>• Extras: {item.extras_texto}</div>}
+                          <div>• Tamaño: {formatDisplayTamano(item.tamano_porciones)}</div>
+                          {item.masa_base && !item.masa_base.toLowerCase().startsWith('no aplica') && !item.masa_base.toLowerCase().startsWith('ningun') && <div>• Masa: {item.masa_base}</div>}
+                          {item.relleno && !item.relleno.toLowerCase().startsWith('no aplica') && !item.relleno.toLowerCase().startsWith('ningun') && <div>• Relleno: {item.relleno}</div>}
+                          {item.decoracion && !item.decoracion.toLowerCase().startsWith('no aplica') && !item.decoracion.toLowerCase().startsWith('ningun') && <div>• Decoración: {item.decoracion}</div>}
+                          {empaque && <div>• Empaque: {empaque}</div>}
+                          {extrasLimpias && <div>• Extras: {extrasLimpias}</div>}
                         </>
                       )}
                       {item.dedicatoria && (

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { GoogleMap, useJsApiLoader, Marker, Polyline } from '@react-google-maps/api';
 import { getSupabaseClient } from '../../utils/supabaseClient';
 import { Pedido, EstadoPedido } from '../../types';
-import { formatCurrency, formatDate, formatDisplayTamano } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatDisplayTamano, normalizeNumeroFactura } from '../../utils/formatters';
 import {
   DELICIAS_WORKSHOP_COORDS,
   calculateHaversineDistanceKm,
@@ -111,12 +111,17 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
         if (data) found = data as Pedido;
       }
 
-      // Intento B: Si no se encontró, buscar por número de factura (ej. 'PED-2026-001')
+      // Intento B: Si no se encontró, buscar por número de factura (ej. 'DVF-001' o enlaces antiguos)
       if (!found) {
+        const normalizedQuery = normalizeNumeroFactura(query);
+        const filterExpr =
+          normalizedQuery && normalizedQuery.toLowerCase() !== query.toLowerCase()
+            ? `numero_factura.ilike.%${query}%,numero_factura.ilike.%${normalizedQuery}%`
+            : `numero_factura.ilike.%${query}%`;
         const { data } = await supabase
           .from('pedidos')
           .select('*')
-          .ilike('numero_factura', `%${query}%`)
+          .or(filterExpr)
           .limit(1);
 
         if (data && data.length > 0) found = data[0] as Pedido;
