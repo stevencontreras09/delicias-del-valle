@@ -102,7 +102,7 @@ export function generarPdfCotizacion(cotizacion: Cotizacion): void {
   doc.setTextColor(100, 100, 100);
   doc.setFontSize(9);
   doc.text('Tel / WhatsApp: +1 (849) 522-9264', 46, 33);
-  doc.text('Instagram: @deliciasdelvalle', 46, 38);
+  doc.text('Instagram: @deliciasdelvallerd', 46, 38);
 
   // Recuadro de Cotización (Lado derecho)
   doc.setFillColor(...cremaColor);
@@ -588,7 +588,7 @@ export function generarPdfPedido(pedido: Pedido): void {
   doc.setTextColor(100, 100, 100);
   doc.setFontSize(9);
   doc.text('Tel / WhatsApp: +1 (849) 522-9264', 46, 33);
-  doc.text('Instagram: @deliciasdelvalle', 46, 38);
+  doc.text('Instagram: @deliciasdelvallerd', 46, 38);
 
   // Recuadro Factura (mismo formato elegante que Cotizaciones)
   doc.setFillColor(...cremaColor);
