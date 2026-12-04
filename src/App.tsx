@@ -7,6 +7,7 @@ import { InventoryManager } from './components/inventory/InventoryManager';
 import { RecipeManager } from './components/recipes/RecipeManager';
 import { QuoteManager } from './components/quotes/QuoteManager';
 import { OrderManager } from './components/orders/OrderManager';
+import { ExpenseInvoiceManager } from './components/expenses/ExpenseInvoiceManager';
 import { KitchenMode } from './components/kitchen/KitchenMode';
 import { DeliveryMode } from './components/delivery/DeliveryMode';
 import { DatabaseViewer } from './components/database/DatabaseViewer';
@@ -108,6 +109,8 @@ export const App: React.FC = () => {
         return <QuoteManager />;
       case 'orders':
         return <OrderManager />;
+      case 'expenses':
+        return <ExpenseInvoiceManager />;
       case 'clients':
         return <ClientPortfolioManager />;
       case 'catalog':

@@ -10,13 +10,15 @@ import {
   ArrowRight,
   Sparkles,
   CheckCircle2,
+  Wallet,
+  ShieldCheck,
 } from 'lucide-react';
 import { formatCurrency, formatUnit, formatDate } from '../../utils/formatters';
 import { calcularCostosReceta } from '../../utils/calculations';
 import { Badge } from '../ui/Badge';
 
 export const Dashboard: React.FC = () => {
-  const { insumos, insumosMap, recetas, pedidos, setActiveTab } = useApp();
+  const { insumos, insumosMap, recetas, pedidos, facturasGastos, setActiveTab } = useApp();
 
   // Métricas financieras
   const totalVentas = pedidos.list
@@ -30,6 +32,32 @@ export const Dashboard: React.FC = () => {
   const totalSaldoPendiente = pedidos.list
     .filter((p) => p.estado !== 'cancelado')
     .reduce((sum, p) => sum + p.saldo_pendiente, 0);
+
+  // Resumen de Facturas de Compra y Gastos Fiscales del Mes Actual
+  const now = new Date();
+  const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const facturasMes = facturasGastos.filter((f) => (f.fecha_emision || '').startsWith(currentMonthPrefix));
+  const totalGastosMes = facturasMes.reduce((sum, f) => {
+    const sign = f.tipo_comprobante === 'Nota de Crédito' ? -1 : 1;
+    return sum + sign * Number(f.monto_total || 0);
+  }, 0);
+  const totalFiscalMes = facturasMes
+    .filter((f) => f.es_reportable_fiscal)
+    .reduce((sum, f) => {
+      const sign = f.tipo_comprobante === 'Nota de Crédito' ? -1 : 1;
+      return sum + sign * Number(f.monto_total || 0);
+    }, 0);
+  const totalItbisMes = facturasMes
+    .filter((f) => f.es_reportable_fiscal)
+    .reduce((sum, f) => {
+      const sign = f.tipo_comprobante === 'Nota de Crédito' ? -1 : 1;
+      return sum + sign * Number(f.monto_itbis || 0);
+    }, 0);
+  const totalNoReportableMes = Math.max(0, totalGastosMes - totalFiscalMes);
+  const pendientesEnvioFiscal = facturasGastos.filter(
+    (f) => f.es_reportable_fiscal && f.estado_contable !== 'Enviado a Contable'
+  ).length;
+  const balanceOperativo = totalVentas - totalGastosMes;
 
   // Insumos críticos
   const lowStockInsumos = insumos.filter((i) => i.activo && i.stock_actual <= i.stock_minimo);
@@ -196,6 +224,90 @@ export const Dashboard: React.FC = () => {
             <span>Ver insumos y balance a 7 días</span>
             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
           </p>
+        </div>
+      </div>
+
+      {/* Franja de Control Fiscal & Egresos del Mes */}
+      <div className="bg-white rounded-3xl p-5 sm:p-6 border border-trigo-200 shadow-warm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="p-3 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+              <Wallet className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-bold text-chocolate-900">
+                  Control de Compras, Gastos e ITBIS (Mes Actual)
+                </h3>
+                {pendientesEnvioFiscal > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-frambuesa-100 text-frambuesa-700">
+                    {pendientesEnvioFiscal} pendiente(s) para contable
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-chocolate-500 mt-0.5">
+                Clasificación fiscal DGII 606 en tiempo real vs balance operativo estimado.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('expenses')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-chocolate-800 hover:bg-chocolate-900 text-white text-xs font-bold shadow-sm transition-all whitespace-nowrap"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-300" />
+            <span>Ir a Facturas y Gastos</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-trigo-100">
+          <div className="bg-canvas rounded-2xl p-3.5 border border-trigo-200/80">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-chocolate-500 block">
+              Total Gastos del Mes
+            </span>
+            <span className="text-lg font-extrabold text-chocolate-900 mt-0.5 block">
+              {formatCurrency(totalGastosMes)}
+            </span>
+            <span className="text-[11px] text-chocolate-500">{facturasMes.length} factura(s)</span>
+          </div>
+
+          <div className="bg-emerald-50/70 rounded-2xl p-3.5 border border-emerald-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+              Reportable Fiscal (606)
+            </span>
+            <span className="text-lg font-extrabold text-emerald-900 mt-0.5 block">
+              {formatCurrency(totalFiscalMes)}
+            </span>
+            <span className="text-[11px] text-frambuesa-700 font-bold">
+              ITBIS acumulado: {formatCurrency(totalItbisMes)}
+            </span>
+          </div>
+
+          <div className="bg-amber-50/60 rounded-2xl p-3.5 border border-amber-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+              No Reportables (Internos)
+            </span>
+            <span className="text-lg font-extrabold text-amber-900 mt-0.5 block">
+              {formatCurrency(totalNoReportableMes)}
+            </span>
+            <span className="text-[11px] text-amber-700">Control interno de egresos</span>
+          </div>
+
+          <div className="bg-crema/80 rounded-2xl p-3.5 border border-trigo-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-chocolate-600 block">
+              Balance (Ventas − Gastos Mes)
+            </span>
+            <span
+              className={`text-lg font-extrabold mt-0.5 block ${
+                balanceOperativo >= 0 ? 'text-emerald-700' : 'text-red-600'
+              }`}
+            >
+              {formatCurrency(balanceOperativo)}
+            </span>
+            <span className="text-[11px] text-chocolate-500">Margen neto estimado</span>
+          </div>
         </div>
       </div>
 

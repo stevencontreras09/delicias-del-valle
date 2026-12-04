@@ -74,9 +74,12 @@ export const BazaarManager: React.FC = () => {
     actualizarStockBazaar,
     finalizarBazaar,
     importarBazaarAContabilidadGeneral,
+    importarGastosBazaarAFacturas,
     eliminarBazaarEvent,
     recetas,
     insumosMap,
+    currentUser,
+    setActiveTab,
     showToast,
   } = useApp();
 
@@ -1584,13 +1587,31 @@ export const BazaarManager: React.FC = () => {
 
           {/* Tabla de Gastos */}
           <div className="lg:col-span-7 bg-white rounded-3xl p-5 border border-trigo-200/90 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-serif font-bold text-chocolate-900">
                 Historial de Gastos del Evento
               </h3>
-              <span className="text-xs font-bold text-red-700 bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200">
-                Total: {formatCurrency(metricas.totalGastos)}
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                {activeBazaar.gastos.length > 0 &&
+                  (currentUser?.rol === 'admin' || currentUser?.rol === 'coadmin') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const imported = await importarGastosBazaarAFacturas(activeBazaar.id);
+                        if (imported > 0) {
+                          setActiveTab('expenses');
+                        }
+                      }}
+                      className="text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded-full border border-emerald-200 transition-colors"
+                      title="Copiar estos gastos al módulo de Facturas y Gastos para clasificación fiscal"
+                    >
+                      Enviar al Registro Fiscal
+                    </button>
+                  )}
+                <span className="text-xs font-bold text-red-700 bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200">
+                  Total: {formatCurrency(metricas.totalGastos)}
+                </span>
+              </div>
             </div>
 
             {activeBazaar.gastos.length === 0 ? (

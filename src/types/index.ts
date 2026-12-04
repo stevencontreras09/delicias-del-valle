@@ -358,6 +358,7 @@ export type ActiveTab =
   | 'recipes'
   | 'quotes'
   | 'orders'
+  | 'expenses'
   | 'clients'
   | 'catalog'
   | 'kitchen'
@@ -527,4 +528,88 @@ export interface CatalogOrderRequest {
   estado: 'pendiente' | 'cotizado' | 'confirmado' | 'descartado';
   cotizacion_id?: number;
   created_at: string;
+}
+
+
+// ==========================================
+// FACTURAS DE COMPRA, GASTOS & CLASIFICACIÓN FISCAL (DGII / 606)
+// ==========================================
+export type TipoComprobanteFiscal =
+  | 'Crédito Fiscal'
+  | 'Gasto Informal'
+  | 'Gastos Menores'
+  | 'Regímenes Especiales'
+  | 'Gubernamental'
+  | 'Nota de Crédito'
+  | 'Factura de Consumo'
+  | 'Sin Comprobante';
+
+export type MotivoNoReportable =
+  | 'Sin Comprobante'
+  | 'Gasto Personal'
+  | 'No Deducible'
+  | 'Otro';
+
+export type EstadoContable =
+  | 'Borrador'
+  | 'Listo para Contable'
+  | 'Enviado a Contable';
+
+export type FormaPagoFiscal =
+  | 'Efectivo'
+  | 'Transferencia'
+  | 'Tarjeta'
+  | 'Cheque'
+  | 'Crédito';
+
+export type CategoriaGasto606 =
+  | '09_costo_venta'
+  | '02_suministros_servicios'
+  | '03_arrendamientos'
+  | '04_activos_fijos'
+  | '05_representacion'
+  | '01_personal'
+  | '06_otras_deducciones'
+  | '11_otros_gastos';
+
+export interface Proveedor {
+  id: number;
+  nombre: string;
+  rnc_cedula?: string;
+  tipo_comprobante_habitual?: TipoComprobanteFiscal;
+  categoria_gasto_habitual?: CategoriaGasto606;
+  telefono?: string;
+  notas?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface FacturaGasto {
+  id: string;
+  fecha_emision: string; // YYYY-MM-DD
+  fecha_pago?: string; // YYYY-MM-DD
+  proveedor_id?: number | null;
+  proveedor_nombre: string;
+  proveedor_rnc_cedula?: string;
+  monto_subtotal: number;
+  monto_itbis: number;
+  monto_total: number;
+  tipo_comprobante: TipoComprobanteFiscal;
+  ncf?: string;
+  categoria_gasto: CategoriaGasto606;
+  forma_pago: FormaPagoFiscal;
+  es_reportable_fiscal: boolean;
+  motivo_no_reportable?: MotivoNoReportable | null;
+  estado_contable: EstadoContable;
+  comprobante_url?: string;
+  comprobante_nombre?: string;
+  comprobante_mime?: string;
+  notas_internas?: string;
+  lote_envio_id?: string | null;
+  fecha_envio_contable?: string | null;
+  origen_bazaar_id?: string | null;
+  origen_bazaar_gasto_id?: string | null;
+  registrado_por?: string;
+  created_at: string;
+  updated_at: string;
 }

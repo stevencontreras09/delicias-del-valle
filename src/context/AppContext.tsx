@@ -19,6 +19,10 @@ import {
   BazaarVenta,
   BazaarGasto,
   BazaarItemStock,
+  FacturaGasto,
+  Proveedor,
+  EstadoContable,
+  ActiveTab,
 } from '../types';
 import {
   INITIAL_INSUMOS,
@@ -73,6 +77,12 @@ import {
   fetchQuoteOptionsFromSupabase,
   saveQuoteOptionsToSupabase,
   syncBazaarEventsToSupabase,
+  fetchFacturasGastosFromSupabase,
+  syncFacturaGastoToSupabase,
+  bulkUpdateFacturasEstadoToSupabase,
+  deleteFacturaGastoFromSupabase,
+  fetchProveedoresFromSupabase,
+  syncProveedorToSupabase,
 } from '../services/supabaseService';
 import {
   getDefaultQuoteOptions,
@@ -90,19 +100,7 @@ import {
 } from '../utils/security';
 import { esIngredienteRecetaAplicable } from '../utils/inventoryCalculations';
 
-export type ActiveTab =
-  | 'dashboard'
-  | 'inventory'
-  | 'recipes'
-  | 'quotes'
-  | 'orders'
-  | 'clients'
-  | 'catalog'
-  | 'kitchen'
-  | 'delivery'
-  | 'bazaar'
-  | 'database'
-  | 'users';
+export type { ActiveTab };
 
 interface ToastInfo {
   id: string;
@@ -205,6 +203,16 @@ interface AppContextType {
   finalizarBazaar: (bazaarId: string, notasCierre?: string) => void;
   importarBazaarAContabilidadGeneral: (bazaarId: string) => Promise<boolean>;
   eliminarBazaarEvent: (bazaarId: string) => void;
+  // Facturas de Compra, Gastos & Clasificación Fiscal (DGII / 606)
+  facturasGastos: FacturaGasto[];
+  proveedores: Proveedor[];
+  addFacturaGasto: (factura: Omit<FacturaGasto, 'id' | 'created_at' | 'updated_at'>) => Promise<FacturaGasto>;
+  updateFacturaGasto: (id: string, updates: Partial<FacturaGasto>) => Promise<boolean>;
+  deleteFacturaGasto: (id: string) => Promise<boolean>;
+  marcarFacturasEnviadasContable: (ids: string[], loteId: string) => Promise<boolean>;
+  cambiarEstadoFacturasLote: (ids: string[], estado: EstadoContable) => Promise<boolean>;
+  upsertProveedor: (data: Omit<Proveedor, 'id'> & { id?: number }) => Promise<Proveedor>;
+  importarGastosBazaarAFacturas: (bazaarId: string) => Promise<number>;
   // Utilidades de Datos & Supabase Sync
   resetAllData: () => void;
   exportDatabaseJSON: () => void;
@@ -468,6 +476,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return [];
   });
+
+  // Facturas de Compra, Gastos Fiscales & Proveedores State
+  const [facturasGastos, setFacturasGastos] = useState<FacturaGasto[]>(() => {
+    const saved = localStorage.getItem('delicias_facturas_gastos_v1');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  });
+
+  const [proveedores, setProveedores] = useState<Proveedor[]>(() => {
+    const saved = localStorage.getItem('delicias_proveedores_v1');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('delicias_facturas_gastos_v1', JSON.stringify(facturasGastos));
+    } catch {}
+  }, [facturasGastos]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('delicias_proveedores_v1', JSON.stringify(proveedores));
+    } catch {}
+  }, [proveedores]);
 
   const [activeBazaarId, setActiveBazaarId] = useState<string | null>(() => {
     return localStorage.getItem('delicias_bazaar_active_id') || null;
@@ -1118,6 +1161,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             return Array.from(map.values());
           });
+        }
+
+        try {
+          const [facturasRes, proveedoresRes] = await Promise.all([
+            fetchFacturasGastosFromSupabase(),
+            fetchProveedoresFromSupabase(),
+          ]);
+          if (facturasRes.items && (facturasRes.source === 'table' || facturasRes.items.length > 0)) {
+            setFacturasGastos(facturasRes.items);
+          }
+          if (Array.isArray(proveedoresRes) && proveedoresRes.length > 0) {
+            setProveedores(proveedoresRes);
+          }
+        } catch (err) {
+          console.warn('Error sincronizando facturas/proveedores desde Supabase:', err);
         }
 
         setIsSupabaseOnline(true);
@@ -3039,6 +3097,371 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // ==========================================
+  // FACTURAS DE COMPRA, GASTOS FISCALES & PROVEEDORES (DGII / 606)
+  // ==========================================
+  const upsertProveedor = async (
+    data: Omit<Proveedor, 'id'> & { id?: number }
+  ): Promise<Proveedor> => {
+    const cleanNombre = sanitizeInput(data.nombre);
+    const cleanRnc = (data.rnc_cedula || '').replace(/[^\d-]/g, '').trim();
+    const digitsRnc = cleanRnc.replace(/\D/g, '');
+    const nowIso = new Date().toISOString();
+
+    const existing = proveedores.find((p) => {
+      if (data.id && p.id === data.id) return true;
+      const sameName = p.nombre.trim().toLowerCase() === cleanNombre.toLowerCase();
+      const pDigits = (p.rnc_cedula || '').replace(/\D/g, '');
+      const sameRnc = digitsRnc.length >= 9 && pDigits.length >= 9 && pDigits === digitsRnc;
+      return sameName || sameRnc;
+    });
+
+    const nextId = existing
+      ? existing.id
+      : proveedores.length > 0
+      ? Math.max(...proveedores.map((p) => p.id)) + 1
+      : 1;
+
+    const proveedorObj: Proveedor = {
+      id: nextId,
+      nombre: cleanNombre || existing?.nombre || 'Proveedor',
+      rnc_cedula: cleanRnc || existing?.rnc_cedula || '',
+      tipo_comprobante_habitual:
+        data.tipo_comprobante_habitual || existing?.tipo_comprobante_habitual || 'Crédito Fiscal',
+      categoria_gasto_habitual:
+        data.categoria_gasto_habitual || existing?.categoria_gasto_habitual || '09_costo_venta',
+      telefono: data.telefono !== undefined ? sanitizeInput(data.telefono) : existing?.telefono,
+      notas: data.notas !== undefined ? sanitizeInput(data.notas) : existing?.notas,
+      created_at: existing?.created_at || nowIso,
+      updated_at: nowIso,
+    };
+
+    const nextList = existing
+      ? proveedores.map((p) => (p.id === existing.id ? proveedorObj : p))
+      : [...proveedores, proveedorObj].sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+    setProveedores(nextList);
+
+    if (isSupabaseConfigured()) {
+      const synced = await syncProveedorToSupabase(proveedorObj, nextList);
+      if (synced.id !== proveedorObj.id) {
+        setProveedores((prev) =>
+          prev.map((p) => (p.id === proveedorObj.id ? synced : p))
+        );
+      }
+      return synced;
+    }
+
+    return proveedorObj;
+  };
+
+  const addFacturaGasto = async (
+    data: Omit<FacturaGasto, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<FacturaGasto> => {
+    const nowIso = new Date().toISOString();
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `fg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    // Aprender/actualizar proveedor automáticamente para autocompletado futuro
+    let resolvedProveedorId = data.proveedor_id ?? null;
+    if (data.proveedor_nombre && data.proveedor_nombre.trim()) {
+      try {
+        const prov = await upsertProveedor({
+          id: data.proveedor_id || undefined,
+          nombre: data.proveedor_nombre,
+          rnc_cedula: data.proveedor_rnc_cedula,
+          tipo_comprobante_habitual: data.tipo_comprobante,
+          categoria_gasto_habitual: data.categoria_gasto,
+        });
+        resolvedProveedorId = prov.id;
+      } catch {}
+    }
+
+    const nuevaFactura: FacturaGasto = {
+      ...data,
+      id,
+      proveedor_id: resolvedProveedorId,
+      proveedor_nombre: sanitizeInput(data.proveedor_nombre),
+      proveedor_rnc_cedula: (data.proveedor_rnc_cedula || '').trim(),
+      ncf: (data.ncf || '').toUpperCase().replace(/[^A-Z0-9]/g, '').trim(),
+      notas_internas: sanitizeInput(data.notas_internas || ''),
+      motivo_no_reportable: data.es_reportable_fiscal ? null : data.motivo_no_reportable || null,
+      registrado_por: data.registrado_por || currentUser?.nombre_completo || 'Sistema',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    const nextList = [nuevaFactura, ...facturasGastos];
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      const res = await syncFacturaGastoToSupabase(nuevaFactura, nextList);
+      if (!res.success) {
+        showToast(
+          'warning',
+          'Guardado Localmente',
+          `La factura se guardó en este equipo, pero hubo un aviso en Supabase: ${res.error || 'verifica la migración SQL'}.`
+        );
+      } else {
+        broadcastChange('registró', 'la factura de gasto', nuevaFactura.proveedor_nombre, nuevaFactura.id);
+      }
+    }
+
+    showToast(
+      'success',
+      'Factura Registrada',
+      `${nuevaFactura.proveedor_nombre} (${nuevaFactura.es_reportable_fiscal ? 'Reportable Fiscal' : 'No Reportable'}) guardada correctamente.`
+    );
+    playSuccessChime();
+    return nuevaFactura;
+  };
+
+  const updateFacturaGasto = async (
+    id: string,
+    updates: Partial<FacturaGasto>
+  ): Promise<boolean> => {
+    const existing = facturasGastos.find((f) => f.id === id);
+    if (!existing) return false;
+
+    const mergedReportable =
+      updates.es_reportable_fiscal !== undefined
+        ? updates.es_reportable_fiscal
+        : existing.es_reportable_fiscal;
+
+    const updated: FacturaGasto = {
+      ...existing,
+      ...updates,
+      proveedor_nombre:
+        updates.proveedor_nombre !== undefined
+          ? sanitizeInput(updates.proveedor_nombre)
+          : existing.proveedor_nombre,
+      ncf:
+        updates.ncf !== undefined
+          ? updates.ncf.toUpperCase().replace(/[^A-Z0-9]/g, '').trim()
+          : existing.ncf,
+      notas_internas:
+        updates.notas_internas !== undefined
+          ? sanitizeInput(updates.notas_internas)
+          : existing.notas_internas,
+      motivo_no_reportable: mergedReportable
+        ? null
+        : updates.motivo_no_reportable !== undefined
+        ? updates.motivo_no_reportable
+        : existing.motivo_no_reportable || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (updated.proveedor_nombre.trim()) {
+      try {
+        const prov = await upsertProveedor({
+          id: updated.proveedor_id || undefined,
+          nombre: updated.proveedor_nombre,
+          rnc_cedula: updated.proveedor_rnc_cedula,
+          tipo_comprobante_habitual: updated.tipo_comprobante,
+          categoria_gasto_habitual: updated.categoria_gasto,
+        });
+        updated.proveedor_id = prov.id;
+      } catch {}
+    }
+
+    const nextList = facturasGastos.map((f) => (f.id === id ? updated : f));
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      await syncFacturaGastoToSupabase(updated, nextList);
+      broadcastChange('actualizó', 'la factura de gasto', updated.proveedor_nombre, id);
+    }
+
+    showToast('info', 'Factura Actualizada', `Se guardaron los cambios de ${updated.proveedor_nombre}.`);
+    return true;
+  };
+
+  const deleteFacturaGasto = async (id: string): Promise<boolean> => {
+    const existing = facturasGastos.find((f) => f.id === id);
+    if (!existing) return false;
+
+    const nextList = facturasGastos.filter((f) => f.id !== id);
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      await deleteFacturaGastoFromSupabase(id, nextList);
+      broadcastChange('eliminó', 'la factura de gasto', existing.proveedor_nombre, id);
+    }
+
+    showToast('warning', 'Factura Eliminada', `Se eliminó el registro de ${existing.proveedor_nombre}.`);
+    return true;
+  };
+
+  const marcarFacturasEnviadasContable = async (
+    ids: string[],
+    loteId: string
+  ): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(ids);
+
+    const nextList = facturasGastos.map((f) =>
+      idSet.has(f.id)
+        ? {
+            ...f,
+            estado_contable: 'Enviado a Contable' as EstadoContable,
+            lote_envio_id: loteId,
+            fecha_envio_contable: nowIso,
+            updated_at: nowIso,
+          }
+        : f
+    );
+
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      await bulkUpdateFacturasEstadoToSupabase(
+        ids,
+        {
+          estado_contable: 'Enviado a Contable',
+          lote_envio_id: loteId,
+          fecha_envio_contable: nowIso,
+        },
+        nextList
+      );
+      broadcastChange('exportó lote contable', 'facturas fiscales', `${ids.length} facturas (${loteId})`, loteId);
+    }
+
+    showToast(
+      'success',
+      'Lote Exportado al Contable',
+      `${ids.length} factura(s) cambiaron a "Enviado a Contable" (Lote ${loteId}).`
+    );
+    playSuccessChime();
+    return true;
+  };
+
+  const cambiarEstadoFacturasLote = async (
+    ids: string[],
+    estado: EstadoContable
+  ): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(ids);
+
+    const nextList = facturasGastos.map((f) =>
+      idSet.has(f.id)
+        ? {
+            ...f,
+            estado_contable: estado,
+            lote_envio_id: estado === 'Enviado a Contable' ? f.lote_envio_id : null,
+            fecha_envio_contable: estado === 'Enviado a Contable' ? f.fecha_envio_contable : null,
+            updated_at: nowIso,
+          }
+        : f
+    );
+
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      await bulkUpdateFacturasEstadoToSupabase(
+        ids,
+        {
+          estado_contable: estado,
+          lote_envio_id: estado === 'Enviado a Contable' ? undefined : null,
+          fecha_envio_contable: estado === 'Enviado a Contable' ? undefined : null,
+        },
+        nextList
+      );
+    }
+
+    showToast('info', 'Estado Actualizado', `${ids.length} factura(s) movidas a "${estado}".`);
+    return true;
+  };
+
+  const importarGastosBazaarAFacturas = async (bazaarId: string): Promise<number> => {
+    const bz = bazaarEvents.find((b) => b.id === bazaarId);
+    if (!bz || !bz.gastos || bz.gastos.length === 0) {
+      showToast('info', 'Sin Gastos', 'Este bazar no tiene gastos registrados para importar.');
+      return 0;
+    }
+
+    const yaImportados = new Set(
+      facturasGastos
+        .filter((f) => f.origen_bazaar_id === bazaarId && f.origen_bazaar_gasto_id)
+        .map((f) => f.origen_bazaar_gasto_id as string)
+    );
+
+    const pendientes = bz.gastos.filter((g) => !yaImportados.has(g.id));
+    if (pendientes.length === 0) {
+      showToast(
+        'info',
+        'Ya Importados',
+        `Todos los gastos del bazar "${bz.nombre}" ya existen en el módulo de Facturas y Gastos.`
+      );
+      return 0;
+    }
+
+    const mapCatTo606 = (cat: BazaarGasto['categoria']): FacturaGasto['categoria_gasto'] => {
+      switch (cat) {
+        case 'stand_mesa':
+          return '03_arrendamientos';
+        case 'empaques':
+        case 'hielo_insumos':
+          return '09_costo_venta';
+        case 'transporte_gasolina':
+          return '02_suministros_servicios';
+        case 'merienda_socias':
+          return '01_personal';
+        default:
+          return '11_otros_gastos';
+      }
+    };
+
+    const nowIso = new Date().toISOString();
+    const nuevas: FacturaGasto[] = pendientes.map((g) => ({
+      id:
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `fg-bz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      fecha_emision: bz.fecha,
+      fecha_pago: bz.fecha,
+      proveedor_id: null,
+      proveedor_nombre: g.concepto || `Gasto Bazar ${bz.nombre}`,
+      proveedor_rnc_cedula: '',
+      monto_subtotal: Number(g.monto || 0),
+      monto_itbis: 0,
+      monto_total: Number(g.monto || 0),
+      tipo_comprobante: 'Sin Comprobante',
+      ncf: '',
+      categoria_gasto: mapCatTo606(g.categoria),
+      forma_pago: g.pagado_con === 'cuenta_banco' ? 'Transferencia' : 'Efectivo',
+      es_reportable_fiscal: false,
+      motivo_no_reportable: 'Sin Comprobante',
+      estado_contable: 'Borrador',
+      notas_internas: `Importado desde Bazar "${bz.nombre}" (${bz.fecha}) • Categoría bazar: ${g.categoria}. Edita para agregar RNC/NCF si aplica reporte fiscal.`,
+      origen_bazaar_id: bz.id,
+      origen_bazaar_gasto_id: g.id,
+      registrado_por: currentUser?.nombre_completo || 'Sistema',
+      created_at: nowIso,
+      updated_at: nowIso,
+    }));
+
+    const nextList = [...nuevas, ...facturasGastos];
+    setFacturasGastos(nextList);
+
+    if (isSupabaseConfigured()) {
+      for (const f of nuevas) {
+        await syncFacturaGastoToSupabase(f, nextList);
+      }
+    }
+
+    showToast(
+      'success',
+      'Gastos de Bazar Importados',
+      `Se enviaron ${nuevas.length} gasto(s) de "${bz.nombre}" al módulo de Facturas y Gastos (en Borrador para clasificar).`
+    );
+    playSuccessChime();
+    return nuevas.length;
+  };
+
+  // ==========================================
   // RESET Y EXPORTACIÓN
   // ==========================================
   const resetAllData = () => {
@@ -3062,6 +3485,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cotizaciones,
       pedidos,
       mermas,
+      facturasGastos,
+      proveedores,
       usuarios: usuarios.map(({ password, ...rest }) => rest), // Exportar sin hashes sensibles
       exportDate: new Date().toISOString(),
       system: 'Delicias del Valle Pastelería Artesanal v2.0 (DOP / RD$)',
@@ -3154,6 +3579,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         finalizarBazaar,
         importarBazaarAContabilidadGeneral,
         eliminarBazaarEvent,
+        facturasGastos,
+        proveedores,
+        addFacturaGasto,
+        updateFacturaGasto,
+        deleteFacturaGasto,
+        marcarFacturasEnviadasContable,
+        cambiarEstadoFacturasLote,
+        upsertProveedor,
+        importarGastosBazaarAFacturas,
         resetAllData,
         exportDatabaseJSON,
         isSupabaseOnline,

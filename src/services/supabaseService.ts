@@ -1,6 +1,7 @@
 import { getSupabaseClient } from '../utils/supabaseClient';
-import { Insumo, Merma, Receta, Cotizacion, Pedido, Usuario, Cliente, FormatoPresentacion, ZonaDelivery, QuoteCustomOptions, BazaarEvent, CatalogProductItem, CatalogOrderRequest } from '../types';
+import { Insumo, Merma, Receta, Cotizacion, Pedido, Usuario, Cliente, FormatoPresentacion, ZonaDelivery, QuoteCustomOptions, BazaarEvent, CatalogProductItem, CatalogOrderRequest, FacturaGasto, Proveedor } from '../types';
 import { normalizeCodigoCotizacion, normalizeNumeroFactura, normalizeDocumentRefsInText } from '../utils/formatters';
+import { blobToDataUrl, compressReceiptImage } from '../utils/fiscalHelper';
 
 export interface SyncResult {
   success: boolean;
@@ -1807,5 +1808,504 @@ export async function submitPublicCatalogOrderToSupabase(
     return { success: ok };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Error enviando pedido del catálogo' };
+  }
+}
+
+
+// ==============================================================================
+// MÓDULO DE FACTURAS DE COMPRA, GASTOS FISCALES Y PROVEEDORES (DGII / 606)
+// ==============================================================================
+
+const FACTURAS_LOCAL_KEY = 'delicias_facturas_gastos_v1';
+const PROVEEDORES_LOCAL_KEY = 'delicias_proveedores_v1';
+const COMPROBANTES_BUCKET = 'comprobantes-gastos';
+
+function mapDbRowToFacturaGasto(row: any): FacturaGasto {
+  return {
+    id: String(row.id),
+    fecha_emision: String(row.fecha_emision || '').split('T')[0],
+    fecha_pago: row.fecha_pago ? String(row.fecha_pago).split('T')[0] : undefined,
+    proveedor_id: row.proveedor_id !== null && row.proveedor_id !== undefined ? Number(row.proveedor_id) : null,
+    proveedor_nombre: String(row.proveedor_nombre || ''),
+    proveedor_rnc_cedula: row.proveedor_rnc_cedula ? String(row.proveedor_rnc_cedula) : '',
+    monto_subtotal: Number(row.monto_subtotal || 0),
+    monto_itbis: Number(row.monto_itbis || 0),
+    monto_total: Number(row.monto_total || 0),
+    tipo_comprobante: row.tipo_comprobante || 'Crédito Fiscal',
+    ncf: row.ncf ? String(row.ncf) : '',
+    categoria_gasto: row.categoria_gasto || '09_costo_venta',
+    forma_pago: row.forma_pago || 'Efectivo',
+    es_reportable_fiscal: Boolean(row.es_reportable_fiscal),
+    motivo_no_reportable: row.motivo_no_reportable || null,
+    estado_contable: row.estado_contable || 'Borrador',
+    comprobante_url: row.comprobante_url || undefined,
+    comprobante_nombre: row.comprobante_nombre || undefined,
+    comprobante_mime: row.comprobante_mime || undefined,
+    notas_internas: row.notas_internas || '',
+    lote_envio_id: row.lote_envio_id || null,
+    fecha_envio_contable: row.fecha_envio_contable || null,
+    origen_bazaar_id: row.origen_bazaar_id || null,
+    origen_bazaar_gasto_id: row.origen_bazaar_gasto_id || null,
+    registrado_por: row.registrado_por || undefined,
+    created_at: row.created_at || new Date().toISOString(),
+    updated_at: row.updated_at || new Date().toISOString(),
+  };
+}
+
+function mapDbRowToProveedor(row: any): Proveedor {
+  return {
+    id: Number(row.id),
+    nombre: String(row.nombre || ''),
+    rnc_cedula: row.rnc_cedula ? String(row.rnc_cedula) : '',
+    tipo_comprobante_habitual: row.tipo_comprobante_habitual || 'Crédito Fiscal',
+    categoria_gasto_habitual: row.categoria_gasto_habitual || '09_costo_venta',
+    telefono: row.telefono || undefined,
+    notas: row.notas || undefined,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function isMissingTableError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table') ||
+    msg.includes('schema cache')
+  );
+}
+
+/**
+ * Descarga todas las facturas de compra / gastos desde Supabase (tabla dedicada o respaldo en configuracion)
+ */
+export async function fetchFacturasGastosFromSupabase(): Promise<{
+  items: FacturaGasto[];
+  source: 'table' | 'config_fallback' | 'local';
+}> {
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('facturas_gastos')
+        .select('*')
+        .order('fecha_emision', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        const mapped = data.map(mapDbRowToFacturaGasto);
+        try {
+          localStorage.setItem(FACTURAS_LOCAL_KEY, JSON.stringify(mapped));
+        } catch {}
+        return { items: mapped, source: 'table' };
+      }
+
+      if (error && isMissingTableError(error)) {
+        const { data: cfg } = await client
+          .from('configuracion')
+          .select('valor')
+          .eq('clave', 'facturas_gastos_backup')
+          .maybeSingle();
+
+        if (cfg && Array.isArray(cfg.valor)) {
+          const mapped = cfg.valor.map(mapDbRowToFacturaGasto);
+          try {
+            localStorage.setItem(FACTURAS_LOCAL_KEY, JSON.stringify(mapped));
+          } catch {}
+          return { items: mapped, source: 'config_fallback' };
+        }
+      }
+    } catch (err) {
+      console.warn('Error cargando facturas_gastos desde Supabase:', err);
+    }
+  }
+
+  try {
+    const local = localStorage.getItem(FACTURAS_LOCAL_KEY);
+    return { items: local ? JSON.parse(local) : [], source: 'local' };
+  } catch {
+    return { items: [], source: 'local' };
+  }
+}
+
+/**
+ * Guarda o actualiza una factura de compra en Supabase (con fallback automático a configuracion)
+ */
+export async function syncFacturaGastoToSupabase(
+  factura: FacturaGasto,
+  allFacturasFallback?: FacturaGasto[]
+): Promise<{ success: boolean; mode: 'table' | 'config_fallback' | 'local'; error?: string }> {
+  if (allFacturasFallback) {
+    try {
+      localStorage.setItem(FACTURAS_LOCAL_KEY, JSON.stringify(allFacturasFallback));
+    } catch {}
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return { success: true, mode: 'local' };
+
+  try {
+    const payload = {
+      id: factura.id,
+      fecha_emision: factura.fecha_emision,
+      fecha_pago: factura.fecha_pago || null,
+      proveedor_id: factura.proveedor_id || null,
+      proveedor_nombre: factura.proveedor_nombre,
+      proveedor_rnc_cedula: factura.proveedor_rnc_cedula || null,
+      monto_subtotal: Number(factura.monto_subtotal || 0),
+      monto_itbis: Number(factura.monto_itbis || 0),
+      monto_total: Number(factura.monto_total || 0),
+      tipo_comprobante: factura.tipo_comprobante,
+      ncf: factura.ncf || null,
+      categoria_gasto: factura.categoria_gasto || '09_costo_venta',
+      forma_pago: factura.forma_pago || 'Efectivo',
+      es_reportable_fiscal: Boolean(factura.es_reportable_fiscal),
+      motivo_no_reportable: factura.es_reportable_fiscal ? null : factura.motivo_no_reportable || null,
+      estado_contable: factura.estado_contable,
+      comprobante_url: factura.comprobante_url || null,
+      comprobante_nombre: factura.comprobante_nombre || null,
+      comprobante_mime: factura.comprobante_mime || null,
+      notas_internas: factura.notas_internas || null,
+      lote_envio_id: factura.lote_envio_id || null,
+      fecha_envio_contable: factura.fecha_envio_contable || null,
+      origen_bazaar_id: factura.origen_bazaar_id || null,
+      origen_bazaar_gasto_id: factura.origen_bazaar_gasto_id || null,
+      registrado_por: factura.registrado_por || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await client
+      .from('facturas_gastos')
+      .upsert(payload, { onConflict: 'id' });
+
+    if (!error) {
+      return { success: true, mode: 'table' };
+    }
+
+    if (isMissingTableError(error) && allFacturasFallback) {
+      const { error: cfgErr } = await client.from('configuracion').upsert(
+        {
+          clave: 'facturas_gastos_backup',
+          valor: allFacturasFallback,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'clave' }
+      );
+      if (!cfgErr) {
+        return { success: true, mode: 'config_fallback' };
+      }
+      return { success: false, mode: 'local', error: cfgErr.message };
+    }
+
+    return { success: false, mode: 'local', error: error.message };
+  } catch (err: any) {
+    return { success: false, mode: 'local', error: err?.message || 'Error guardando factura' };
+  }
+}
+
+/**
+ * Actualiza en lote el estado contable (ej. al exportar lote al contable)
+ */
+export async function bulkUpdateFacturasEstadoToSupabase(
+  ids: string[],
+  updates: {
+    estado_contable: FacturaGasto['estado_contable'];
+    lote_envio_id?: string | null;
+    fecha_envio_contable?: string | null;
+  },
+  allFacturasFallback?: FacturaGasto[]
+): Promise<{ success: boolean; error?: string }> {
+  if (allFacturasFallback) {
+    try {
+      localStorage.setItem(FACTURAS_LOCAL_KEY, JSON.stringify(allFacturasFallback));
+    } catch {}
+  }
+
+  const client = getSupabaseClient();
+  if (!client || ids.length === 0) return { success: true };
+
+  try {
+    const { error } = await client
+      .from('facturas_gastos')
+      .update({
+        estado_contable: updates.estado_contable,
+        lote_envio_id: updates.lote_envio_id ?? null,
+        fecha_envio_contable: updates.fecha_envio_contable ?? null,
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', ids);
+
+    if (!error) return { success: true };
+
+    if (isMissingTableError(error) && allFacturasFallback) {
+      const { error: cfgErr } = await client.from('configuracion').upsert(
+        {
+          clave: 'facturas_gastos_backup',
+          valor: allFacturasFallback,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'clave' }
+      );
+      return { success: !cfgErr, error: cfgErr?.message };
+    }
+
+    return { success: false, error: error.message };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Error actualizando lote' };
+  }
+}
+
+/**
+ * Elimina una factura de compra en Supabase
+ */
+export async function deleteFacturaGastoFromSupabase(
+  id: string,
+  allFacturasFallback?: FacturaGasto[]
+): Promise<boolean> {
+  if (allFacturasFallback) {
+    try {
+      localStorage.setItem(FACTURAS_LOCAL_KEY, JSON.stringify(allFacturasFallback));
+    } catch {}
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return true;
+
+  try {
+    const { error } = await client.from('facturas_gastos').delete().eq('id', id);
+    if (!error) return true;
+
+    if (isMissingTableError(error) && allFacturasFallback) {
+      const { error: cfgErr } = await client.from('configuracion').upsert(
+        {
+          clave: 'facturas_gastos_backup',
+          valor: allFacturasFallback,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'clave' }
+      );
+      return !cfgErr;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Obtiene el directorio de proveedores desde Supabase
+ */
+export async function fetchProveedoresFromSupabase(): Promise<Proveedor[]> {
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('proveedores')
+        .select('*')
+        .order('nombre', { ascending: true });
+
+      if (!error && Array.isArray(data)) {
+        const mapped = data.map(mapDbRowToProveedor);
+        try {
+          localStorage.setItem(PROVEEDORES_LOCAL_KEY, JSON.stringify(mapped));
+        } catch {}
+        return mapped;
+      }
+
+      if (error && isMissingTableError(error)) {
+        const { data: cfg } = await client
+          .from('configuracion')
+          .select('valor')
+          .eq('clave', 'proveedores_backup')
+          .maybeSingle();
+
+        if (cfg && Array.isArray(cfg.valor)) {
+          const mapped = cfg.valor.map(mapDbRowToProveedor);
+          try {
+            localStorage.setItem(PROVEEDORES_LOCAL_KEY, JSON.stringify(mapped));
+          } catch {}
+          return mapped;
+        }
+      }
+    } catch (err) {
+      console.warn('Error cargando proveedores desde Supabase:', err);
+    }
+  }
+
+  try {
+    const local = localStorage.getItem(PROVEEDORES_LOCAL_KEY);
+    return local ? JSON.parse(local) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Sincroniza un proveedor en Supabase (o respaldo en configuracion)
+ */
+export async function syncProveedorToSupabase(
+  proveedor: Proveedor,
+  allProveedoresFallback?: Proveedor[]
+): Promise<Proveedor> {
+  if (allProveedoresFallback) {
+    try {
+      localStorage.setItem(PROVEEDORES_LOCAL_KEY, JSON.stringify(allProveedoresFallback));
+    } catch {}
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return proveedor;
+
+  try {
+    const { data, error } = await client
+      .from('proveedores')
+      .upsert(
+        {
+          id: proveedor.id,
+          nombre: proveedor.nombre,
+          rnc_cedula: proveedor.rnc_cedula || null,
+          tipo_comprobante_habitual: proveedor.tipo_comprobante_habitual || 'Crédito Fiscal',
+          categoria_gasto_habitual: proveedor.categoria_gasto_habitual || '09_costo_venta',
+          telefono: proveedor.telefono || null,
+          notas: proveedor.notas || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      )
+      .select()
+      .maybeSingle();
+
+    if (!error && data) {
+      return mapDbRowToProveedor(data);
+    }
+
+    if (error && isMissingTableError(error) && allProveedoresFallback) {
+      await client.from('configuracion').upsert(
+        {
+          clave: 'proveedores_backup',
+          valor: allProveedoresFallback,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'clave' }
+      );
+    }
+  } catch (err) {
+    console.warn('Error sincronizando proveedor:', err);
+  }
+  return proveedor;
+}
+
+/**
+ * Sube la foto o PDF de una factura al bucket Supabase Storage 'comprobantes-gastos'.
+ * Si el bucket aún no está configurado o no hay conexión, comprime y guarda un fallback seguro en Data URL.
+ */
+export async function uploadComprobanteGastoToSupabase(file: File): Promise<{
+  success: boolean;
+  url?: string;
+  fileName: string;
+  mimeType: string;
+  storageMode: 'supabase_storage' | 'inline_fallback';
+  error?: string;
+}> {
+  const isImage = file.type.startsWith('image/');
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+  if (!isImage && !isPdf) {
+    return {
+      success: false,
+      fileName: file.name,
+      mimeType: file.type,
+      storageMode: 'inline_fallback',
+      error: 'Formato no soportado. Adjunta una foto (JPG, PNG, WEBP) o un archivo PDF.',
+    };
+  }
+
+  let uploadBlob: Blob = file;
+  let finalMime = file.type || (isPdf ? 'application/pdf' : 'image/jpeg');
+  let ext = isPdf ? 'pdf' : 'jpg';
+
+  if (isImage) {
+    try {
+      uploadBlob = await compressReceiptImage(file);
+      finalMime = 'image/jpeg';
+      ext = 'jpg';
+    } catch {
+      uploadBlob = file;
+    }
+  }
+
+  const safeBaseName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const client = getSupabaseClient();
+
+  if (client) {
+    try {
+      const now = new Date();
+      const folder = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const uniqueId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const storagePath = `facturas/${folder}/${uniqueId}.${ext}`;
+
+      const { error: uploadErr } = await client.storage
+        .from(COMPROBANTES_BUCKET)
+        .upload(storagePath, uploadBlob, {
+          contentType: finalMime,
+          upsert: false,
+        });
+
+      if (!uploadErr) {
+        const { data: pubData } = client.storage
+          .from(COMPROBANTES_BUCKET)
+          .getPublicUrl(storagePath);
+
+        if (pubData?.publicUrl) {
+          return {
+            success: true,
+            url: pubData.publicUrl,
+            fileName: safeBaseName,
+            mimeType: finalMime,
+            storageMode: 'supabase_storage',
+          };
+        }
+      } else {
+        console.warn('Supabase Storage no disponible para comprobantes-gastos, usando fallback:', uploadErr.message);
+      }
+    } catch (err) {
+      console.warn('Excepción subiendo comprobante a Storage, usando fallback:', err);
+    }
+  }
+
+  // Fallback seguro si el bucket aún no fue creado en Supabase
+  if (isPdf && uploadBlob.size > 2.5 * 1024 * 1024) {
+    return {
+      success: false,
+      fileName: safeBaseName,
+      mimeType: finalMime,
+      storageMode: 'inline_fallback',
+      error:
+        'El PDF supera 2.5 MB y el bucket "comprobantes-gastos" aún no está activo en Supabase Storage. Ejecuta database/patch_facturas_gastos.sql en Supabase o adjunta una versión más ligera.',
+    };
+  }
+
+  try {
+    const dataUrl = await blobToDataUrl(uploadBlob);
+    return {
+      success: true,
+      url: dataUrl,
+      fileName: safeBaseName,
+      mimeType: finalMime,
+      storageMode: 'inline_fallback',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      fileName: safeBaseName,
+      mimeType: finalMime,
+      storageMode: 'inline_fallback',
+      error: err?.message || 'No se pudo procesar el archivo adjunto.',
+    };
   }
 }

@@ -11,6 +11,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: true,
     quotes: true,
     orders: true,
+    expenses: true,
     clients: true,
     catalog: true,
     kitchen: true,
@@ -25,6 +26,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: true,
     quotes: true,
     orders: true,
+    expenses: true,
     clients: true,
     catalog: true,
     kitchen: true,
@@ -39,6 +41,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: true,    // Fórmulas BOM, escalado y recetas
     quotes: false,    // Restricción: no tiene acceso a presupuestos comerciales
     orders: true,     // Consulta de pedidos en producción
+    expenses: false,  // Restricción: facturas fiscales y gastos reservados a Admin/Coadmin
     clients: false,
     catalog: false,
     kitchen: true,    // Acceso completo al Modo Cocina / Display
@@ -53,6 +56,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: false,   // Restricción: sin acceso a márgenes y escandallos técnicos
     quotes: true,     // Elaboración y emisión de cotizaciones
     orders: true,     // Registro de pedidos, anticipos y cobros
+    expenses: false,  // Restricción: facturas fiscales y gastos reservados a Admin/Coadmin
     clients: true,    // Gestión de cartera de clientes y envío de catálogo
     catalog: true,    // Gestión de catálogo público y solicitudes de clientes
     kitchen: false,   // Restricción: no opera en cocina
@@ -67,6 +71,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: false,
     quotes: false,
     orders: true,
+    expenses: false,
     clients: true,
     catalog: true,
     kitchen: true,
@@ -81,6 +86,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Record<ActiveTab, boolean>> = {
     recipes: false,   // Restricción: sin acceso a recetas
     quotes: false,    // Restricción: sin presupuestos comerciales
     orders: false,    // Restricción: utiliza exclusivamente el Modo Delivery simplificado
+    expenses: false,
     clients: true,    // Puede consultar ubicaciones y referencias de entrega de clientes
     catalog: false,
     kitchen: false,   // Restricción: no opera en línea de horneado

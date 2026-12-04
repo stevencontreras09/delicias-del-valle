@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Shield,
+  Wallet,
 } from 'lucide-react';
 import { canAccessTab, getDefaultTabForRole } from '../../utils/security';
 
@@ -35,6 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = () => {
     pedidos,
     cotizaciones,
     clientes,
+    facturasGastos,
     currentUser,
     logout,
   } = useApp();
@@ -47,6 +49,9 @@ export const Sidebar: React.FC<SidebarProps> = () => {
     (p) => p.estado === 'confirmado' || p.estado === 'en_produccion'
   ).length;
   const pendingQuotesCount = cotizaciones.filter((c) => c.estado === 'pendiente').length;
+  const pendingFiscalCount = facturasGastos.filter(
+    (f) => f.es_reportable_fiscal && f.estado_contable !== 'Enviado a Contable'
+  ).length;
   const pendingDeliveriesCount = pedidos.list.filter(
     (p) =>
       (p.tipo_despacho === 'delivery' || p.tipo_entrega === 'domicilio') &&
@@ -95,6 +100,13 @@ export const Sidebar: React.FC<SidebarProps> = () => {
       description: 'Control de órdenes',
       icon: Receipt,
       badge: activeOrdersCount > 0 ? activeOrdersCount : undefined,
+    },
+    {
+      id: 'expenses',
+      label: 'Facturas y Gastos',
+      description: 'Control fiscal & 606',
+      icon: Wallet,
+      badge: pendingFiscalCount > 0 ? pendingFiscalCount : undefined,
     },
     {
       id: 'clients',

@@ -18,6 +18,7 @@ import {
   Truck,
   Contact,
   ShoppingBag,
+  Wallet,
 } from 'lucide-react';
 import { canAccessTab, getDefaultTabForRole } from '../../utils/security';
 
@@ -72,6 +73,11 @@ export const Navbar: React.FC = () => {
       label: 'Pedidos',
       icon: <Receipt className="w-3.5 h-3.5" />,
       badge: activeOrdersCount > 0 ? activeOrdersCount : undefined,
+    },
+    {
+      id: 'expenses',
+      label: 'Gastos',
+      icon: <Wallet className="w-3.5 h-3.5" />,
     },
     {
       id: 'clients',
