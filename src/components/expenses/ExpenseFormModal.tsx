@@ -27,6 +27,7 @@ import {
   validateRncOrCedula,
 } from '../../utils/fiscalHelper';
 import { uploadComprobanteGastoToSupabase } from '../../services/supabaseService';
+import { scanInvoiceDocument, ScannedInvoiceResult } from '../../utils/invoiceScanner';
 import {
   AlertTriangle,
   Building2,
@@ -37,10 +38,12 @@ import {
   FileText,
   Loader2,
   Plus,
+  QrCode,
   Receipt,
   Save,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -105,6 +108,13 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
   const [uploadNotice, setUploadNotice] = useState<string>('');
   const [notasInternas, setNotasInternas] = useState('');
 
+  // Escaneo Inteligente con IA (QR DGII + Gemini)
+  const [autoScanOnUpload, setAutoScanOnUpload] = useState(true);
+  const [isScanningAi, setIsScanningAi] = useState(false);
+  const [scanResult, setScanResult] = useState<ScannedInvoiceResult | null>(null);
+  const [scanError, setScanError] = useState<string>('');
+  const [lastSelectedFile, setLastSelectedFile] = useState<File | null>(null);
+
   // Autocompletado de proveedores
   const [showSupplierDropdown, setShowSupplierDropdown] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -135,6 +145,9 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
     setComprobanteMime('');
     setUploadNotice('');
     setNotasInternas('');
+    setScanResult(null);
+    setScanError('');
+    setLastSelectedFile(null);
     setShowSupplierDropdown(false);
   };
 
@@ -163,6 +176,9 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
       setComprobanteMime(editingFactura.comprobante_mime || '');
       setUploadNotice('');
       setNotasInternas(editingFactura.notas_internas || '');
+      setScanResult(null);
+      setScanError('');
+      setLastSelectedFile(null);
     } else {
       resetForm();
     }
@@ -348,14 +364,79 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
     }
   };
 
+  const applyScannedResultToForm = (res: ScannedInvoiceResult) => {
+    setScanResult(res);
+    setScanError('');
+
+    if (!res.es_factura_valida) {
+      setScanError(
+        res.observaciones ||
+          'El archivo no parece ser una factura o recibo de gasto legible. Verifica la imagen.'
+      );
+      return;
+    }
+
+    if (res.fecha_emision) setFechaEmision(res.fecha_emision);
+    if (res.proveedor_nombre) {
+      setProveedorId(res.proveedor_id);
+      setProveedorNombre(res.proveedor_nombre);
+    }
+    if (res.proveedor_rnc_cedula) setProveedorRnc(res.proveedor_rnc_cedula);
+
+    setNcf(res.ncf || '');
+    setTipoComprobante(res.tipo_comprobante);
+    setEsReportableFiscal(res.es_reportable_fiscal);
+    setUserOverrodeFiscal(false);
+    if (!res.es_reportable_fiscal) {
+      setMotivoNoReportable(
+        res.tipo_comprobante === 'Sin Comprobante' ? 'Sin Comprobante' : 'No Deducible'
+      );
+    }
+
+    if (res.categoria_gasto) setCategoriaGasto(res.categoria_gasto);
+    if (res.forma_pago) setFormaPago(res.forma_pago);
+
+    setCalcMode('manual');
+    if (res.monto_total > 0) {
+      setTotalInput(res.monto_total.toFixed(2));
+      setItbisInput(res.monto_itbis.toFixed(2));
+      setSubtotalInput(res.monto_subtotal.toFixed(2));
+    }
+
+    if (res.resumen_items && !notasInternas.trim()) {
+      setNotasInternas(res.resumen_items);
+    }
+  };
+
+  const runAiScanOnFile = async (file: File) => {
+    setIsScanningAi(true);
+    setScanError('');
+    setScanResult(null);
+    try {
+      const scanRes = await scanInvoiceDocument(file, proveedores);
+      if (scanRes.success && scanRes.result) {
+        applyScannedResultToForm(scanRes.result);
+      } else {
+        setScanError(scanRes.error || 'No se pudo analizar la factura automáticamente.');
+      }
+    } finally {
+      setIsScanningAi(false);
+    }
+  };
+
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setLastSelectedFile(file);
     setIsUploading(true);
     setUploadNotice('');
+    setScanError('');
 
     try {
-      const res = await uploadComprobanteGastoToSupabase(file);
+      const uploadPromise = uploadComprobanteGastoToSupabase(file);
+      const scanPromise = autoScanOnUpload ? runAiScanOnFile(file) : Promise.resolve();
+
+      const [res] = await Promise.all([uploadPromise, scanPromise]);
       if (res.success && res.url) {
         setComprobanteUrl(res.url);
         setComprobanteNombre(res.fileName);
@@ -443,6 +524,124 @@ export const ExpenseFormModal: React.FC<ExpenseFormModalProps> = ({
       maxWidth="3xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5">
+        {/* ESCÁNER INTELIGENTE HÍBRIDO: QR DGII + GEMINI IA */}
+        <div className="rounded-2xl p-4 bg-gradient-to-br from-crema via-white to-frambuesa-50/50 border border-trigo-300 shadow-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2 rounded-xl bg-frambuesa-600 text-white shadow-xs shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-extrabold text-chocolate-900">
+                    Escáner Inteligente de Facturas (IA + QR DGII)
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-chocolate-900 text-white flex items-center gap-1">
+                    <QrCode className="w-3 h-3" />
+                    e-CF + Tickets
+                  </span>
+                </div>
+                <p className="text-xs text-chocolate-600 mt-0.5">
+                  Toma foto o sube el PDF: la IA identifica el tipo de comprobante (B01/B02/E31...), extrae RNC, NCF, ITBIS y clasifica el gasto 606 automáticamente.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isUploading || isScanningAi}
+                onClick={() => cameraInputRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-frambuesa-600 hover:bg-frambuesa-700 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-60"
+              >
+                {isScanningAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>Foto + IA</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploading || isScanningAi}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-chocolate-800 hover:bg-chocolate-900 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-60"
+              >
+                {isScanningAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>Subir + IA</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-trigo-200/70">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chocolate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoScanOnUpload}
+                onChange={(e) => setAutoScanOnUpload(e.target.checked)}
+                className="rounded border-trigo-300 text-frambuesa-600 focus:ring-frambuesa-400"
+              />
+              Autocompletar campos con IA al adjuntar foto o PDF
+            </label>
+
+            {lastSelectedFile && !isScanningAi && (
+              <button
+                type="button"
+                onClick={() => runAiScanOnFile(lastSelectedFile)}
+                className="text-[11px] font-bold text-frambuesa-700 hover:underline flex items-center gap-1"
+              >
+                <Sparkles className="w-3 h-3" />
+                Volver a analizar archivo
+              </button>
+            )}
+          </div>
+
+          {isScanningAi && (
+            <div className="flex items-center gap-2 text-xs font-semibold text-frambuesa-700 bg-frambuesa-50 border border-frambuesa-200 rounded-xl px-3 py-2">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>Leyendo código QR DGII y analizando la factura con Gemini IA...</span>
+            </div>
+          )}
+
+          {scanError && !isScanningAi && (
+            <div className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-3 py-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{scanError}</span>
+            </div>
+          )}
+
+          {scanResult && scanResult.es_factura_valida && !isScanningAi && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bg-emerald-50/90 border border-emerald-300 rounded-xl px-3 py-2 text-emerald-950">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">
+                    Detectado: {scanResult.tipo_documento_detectado}
+                  </span>
+                  <span className="ml-2 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-200/80 text-emerald-900">
+                    {scanResult.source === 'qr_y_gemini'
+                      ? 'QR DGII + Gemini'
+                      : scanResult.source === 'qr_dgii'
+                      ? 'QR Oficial DGII'
+                      : 'Gemini IA'}
+                  </span>
+                  <span className="ml-1.5 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800">
+                    Confianza {scanResult.confianza}
+                  </span>
+                  {scanResult.observaciones && (
+                    <p className="text-[11px] text-emerald-800 mt-0.5">{scanResult.observaciones}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* SWITCH PRINCIPAL DESTACADO: REPORTAR AL CONTABLE (FISCAL) */}
         <div
           className={`rounded-2xl p-4 border-2 transition-all ${
