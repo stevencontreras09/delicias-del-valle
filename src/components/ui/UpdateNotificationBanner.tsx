@@ -1,42 +1,59 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sparkles, RefreshCw, X } from 'lucide-react';
+
+const LAST_APPLIED_BUILD_KEY = 'delicias_last_applied_build_time';
 
 export const UpdateNotificationBanner: React.FC = () => {
   const [hasUpdate, setHasUpdate] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const remoteBuildTimeRef = useRef<number | null>(null);
 
-  // Comprobar si hay una nueva versión publicada en Vercel/GitHub
+  // Limpiar parámetro temporal ?_v=... de la URL tras una recarga exitosa
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('_v')) {
+        url.searchParams.delete('_v');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+      // Registrar que el build actual ya está activo
+      if (typeof __APP_BUILD_TIME__ === 'number') {
+        const applied = Number(sessionStorage.getItem(LAST_APPLIED_BUILD_KEY) || '0');
+        if (applied && __APP_BUILD_TIME__ >= applied) {
+          sessionStorage.removeItem(LAST_APPLIED_BUILD_KEY);
+        }
+      }
+    } catch {}
+  }, []);
+
+  // Comprobar si hay una nueva versión publicada en Vercel/GitHub usando /version.json como fuente única de verdad
   const checkForUpdate = useCallback(async () => {
     try {
-      // 1. Comprobar /version.json con cache: 'no-store'
       const res = await fetch(`/version.json?t=${Date.now()}`, {
         cache: 'no-store',
         headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data && typeof data.buildTime === 'number') {
-          // Si el build del servidor es más reciente que el build embebido en este bundle
-          if (typeof __APP_BUILD_TIME__ === 'number' && data.buildTime > __APP_BUILD_TIME__) {
-            setHasUpdate(true);
+      if (!res.ok) return;
+
+      const data = await res.json();
+      if (data && typeof data.buildTime === 'number' && typeof __APP_BUILD_TIME__ === 'number') {
+        if (data.buildTime > __APP_BUILD_TIME__) {
+          // Evitar bucles si el usuario acaba de presionar recargar para este mismo build hace pocos segundos
+          const recentlyApplied = Number(sessionStorage.getItem(LAST_APPLIED_BUILD_KEY) || '0');
+          if (recentlyApplied === data.buildTime) {
             return;
           }
+          remoteBuildTimeRef.current = data.buildTime;
+          setHasUpdate(true);
+        } else {
+          // Ya estamos en la última versión: asegurar que el banner permanezca oculto
+          setHasUpdate(false);
         }
       }
     } catch {
       // Silencioso ante fallos de red
-    }
-
-    // 2. Comprobar Service Worker esperando activación
-    if ('serviceWorker' in navigator) {
-      try {
-        const registration = await navigator.serviceWorker.getRegistration();
-        if (registration && registration.waiting) {
-          setHasUpdate(true);
-        }
-      } catch {}
     }
   }, []);
 
@@ -46,14 +63,14 @@ export const UpdateNotificationBanner: React.FC = () => {
       checkForUpdate();
     }, 5000);
 
-    // Chequeo regular cada 45 segundos si la pantalla está visible
+    // Chequeo regular cada 60 segundos si la pantalla está visible
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         checkForUpdate();
       }
-    }, 45000);
+    }, 60000);
 
-    // Chequeo inmediato al volver a enfocar la ventana o desbloquear el móvil
+    // Chequeo al volver a enfocar la ventana o desbloquear el móvil
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
         checkForUpdate();
@@ -61,13 +78,6 @@ export const UpdateNotificationBanner: React.FC = () => {
     };
     window.addEventListener('visibilitychange', handleFocus);
     window.addEventListener('focus', handleFocus);
-
-    // Escuchar Service Worker
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        setHasUpdate(true);
-      });
-    }
 
     return () => {
       clearTimeout(initialTimer);
@@ -79,6 +89,11 @@ export const UpdateNotificationBanner: React.FC = () => {
 
   const handleApplyUpdate = async () => {
     setIsUpdating(true);
+    const targetBuild = remoteBuildTimeRef.current || Date.now();
+    try {
+      sessionStorage.setItem(LAST_APPLIED_BUILD_KEY, String(targetBuild));
+    } catch {}
+
     try {
       // 1. Desregistrar Service Workers viejos
       if ('serviceWorker' in navigator) {
@@ -97,8 +112,15 @@ export const UpdateNotificationBanner: React.FC = () => {
     } catch (e) {
       console.warn('Error purgando caches:', e);
     }
-    // 3. Forzar recarga completa de la página
-    window.location.reload();
+
+    // 3. Forzar descarga limpia de index.html desde el servidor (evita caché HTTP móvil)
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_v', String(targetBuild));
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
   };
 
   if (!hasUpdate || dismissed) return null;
