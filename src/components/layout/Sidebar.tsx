@@ -200,14 +200,14 @@ export const Sidebar: React.FC<SidebarProps> = () => {
       {/* Backdrop Móvil */}
       {isMobileOpen && (
         <div
-          className="md:hidden fixed inset-0 z-40 bg-black/50 backdrop-blur-xs animate-fade-in"
+          className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm animate-fade-in"
           onClick={() => setIsMobileOpen(false)}
         />
       )}
 
       {/* Sidebar Lateral (Desktop & Tablets en columna, Móvil como drawer lateral) */}
       <aside
-        className={`fixed md:sticky top-0 z-50 md:z-30 h-screen bg-gradient-to-b from-white via-crema/20 to-crema/50 border-r border-trigo-200/90 shadow-md flex flex-col transition-all duration-300 ease-in-out ${
+        className={`fixed md:sticky top-0 left-0 z-50 md:z-30 h-[100dvh] bg-white bg-gradient-to-b from-white via-[#FFFDF9] to-[#FDF4E7] border-r border-trigo-200 shadow-2xl md:shadow-md flex flex-col transition-all duration-300 ease-in-out ${
           isCollapsed ? 'md:w-20' : 'md:w-64'
         } ${
           isMobileOpen
@@ -338,7 +338,7 @@ export const Sidebar: React.FC<SidebarProps> = () => {
 
         {/* Sección de Usuario y Perfil al pie del Sidebar */}
         {currentUser && (
-          <div className="p-3 border-t border-trigo-200/80 bg-white/60 shrink-0">
+          <div className="p-3 border-t border-trigo-200/80 bg-white shrink-0">
             <div
               className={`flex items-center gap-2.5 p-2 rounded-2xl bg-canvas border border-trigo-200/70 shadow-xs ${
                 isCollapsed ? 'justify-center p-1.5' : ''
