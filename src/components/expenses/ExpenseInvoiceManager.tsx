@@ -117,8 +117,11 @@ export const ExpenseInvoiceManager: React.FC = () => {
     deleteFacturaGasto,
     marcarFacturasEnviadasContable,
     cambiarEstadoFacturasLote,
+    currentUser,
     showToast,
   } = useApp();
+
+  const isAdmin = currentUser?.rol === 'admin';
 
   // Rango de fechas
   const initialRange = getPresetRange('mes_actual');
@@ -415,15 +418,17 @@ export const ExpenseInvoiceManager: React.FC = () => {
               <span>Registrar / Escanear IA</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setIsGemImportOpen(true)}
-              title="Importar 1 o varias facturas desde tu Gem de Google AI Pro"
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-300/40 font-bold text-xs backdrop-blur-sm transition-all"
-            >
-              <Sparkles className="w-4 h-4 text-amber-300" />
-              <span>Importar Gemini Pro</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsGemImportOpen(true)}
+                title="Solo Admin: importar 1 o varias facturas desde tu Gem de Gemini"
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-300/40 font-bold text-xs backdrop-blur-sm transition-all"
+              >
+                <Sparkles className="w-4 h-4 text-amber-300" />
+                <span>Importar con Gemini</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1072,23 +1077,25 @@ export const ExpenseInvoiceManager: React.FC = () => {
         onConfirmMarkSent={marcarFacturasEnviadasContable}
       />
 
-      {/* MODAL DE IMPORTACIÓN POR LOTE DESDE GEMINI PRO (GEM) */}
-      <GeminiGemImportModal
-        isOpen={isGemImportOpen}
-        onClose={() => setIsGemImportOpen(false)}
-        proveedores={proveedores}
-        existingFacturas={facturasGastos}
-        onImportFacturas={async (lote) => {
-          for (const factura of lote) {
-            await addFacturaGasto(factura);
-          }
-          showToast(
-            'success',
-            'Importación Completada',
-            `Se registraron ${lote.length} factura${lote.length === 1 ? '' : 's'} desde Gemini Pro.`
-          );
-        }}
-      />
+      {/* MODAL DE IMPORTACIÓN POR LOTE DESDE GEMINI (SOLO ADMIN) */}
+      {isAdmin && (
+        <GeminiGemImportModal
+          isOpen={isGemImportOpen}
+          onClose={() => setIsGemImportOpen(false)}
+          proveedores={proveedores}
+          existingFacturas={facturasGastos}
+          onImportFacturas={async (lote) => {
+            for (const factura of lote) {
+              await addFacturaGasto(factura);
+            }
+            showToast(
+              'success',
+              'Importación Completada',
+              `Se registraron ${lote.length} factura${lote.length === 1 ? '' : 's'} desde Gemini.`
+            );
+          }}
+        />
+      )}
 
       {/* MODAL VISOR DE COMPROBANTE ADJUNTO (FOTO / PDF) */}
       <Modal
