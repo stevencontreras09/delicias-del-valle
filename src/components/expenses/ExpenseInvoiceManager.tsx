@@ -265,7 +265,29 @@ export const ExpenseInvoiceManager: React.FC = () => {
     });
   }, [periodFacturas, filterTab, categoryFilter, searchQuery]);
 
+  // Facturas fiscales de meses anteriores que siguen pendientes de enviar al contable
+  const pendingOlderMonths = useMemo(() => {
+    if (!startDate) return [];
+    return facturasGastos.filter(
+      (f) =>
+        f.es_reportable_fiscal &&
+        f.estado_contable !== 'Enviado a Contable' &&
+        Boolean(f.fecha_emision) &&
+        f.fecha_emision < startDate
+    );
+  }, [facturasGastos, startDate]);
+
   // Handlers de CRUD
+  const formatMonthLabel = (isoDate?: string) => {
+    if (!isoDate) return '';
+    const [y, m] = isoDate.split('-').map(Number);
+    if (!y || !m) return isoDate;
+    return new Date(y, m - 1, 1).toLocaleDateString('es-DO', {
+      month: 'long',
+      year: 'numeric',
+    });
+  };
+
   const handleSaveFactura = async (
     data: Omit<FacturaGasto, 'id' | 'created_at' | 'updated_at'>,
     editingId?: string
@@ -274,6 +296,19 @@ export const ExpenseInvoiceManager: React.FC = () => {
       await updateFacturaGasto(editingId, data);
     } else {
       await addFacturaGasto(data);
+    }
+
+    const fueraDeRango =
+      (Boolean(startDate) && data.fecha_emision < startDate) ||
+      (Boolean(endDate) && data.fecha_emision > endDate);
+
+    if (fueraDeRango) {
+      const mesLabel = formatMonthLabel(data.fecha_emision);
+      showToast(
+        'info',
+        `Guardada en ${mesLabel}`,
+        `La factura quedó archivada en su mes real (${mesLabel}). Cambia el filtro de período para verla o enviar un lote complementario.`
+      );
     }
   };
 
@@ -456,6 +491,33 @@ export const ExpenseInvoiceManager: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* ALERTA DE FACTURAS FISCALES ATRASADAS PENDIENTES DE ENVÍO (LOTES COMPLEMENTARIOS) */}
+      {pendingOlderMonths.length > 0 && (
+        <div className="rounded-2xl p-4 bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs sm:text-sm font-extrabold text-amber-950">
+                Tienes {pendingOlderMonths.length} factura{pendingOlderMonths.length === 1 ? '' : 's'} fiscal{pendingOlderMonths.length === 1 ? '' : 'es'} de meses anteriores sin enviar al contable
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Si ya enviaste ese mes, al exportar nuevamente el sistema excluirá las ya enviadas y generará un lote complementario solo con estas pendientes.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              handleSelectPreset('todo');
+              setFilterTab('pendientes_envio');
+            }}
+            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 shadow-xs transition-all"
+          >
+            Ver {pendingOlderMonths.length} pendiente{pendingOlderMonths.length === 1 ? '' : 's'}
+          </button>
+        </div>
+      )}
 
       {/* CALCULADORA INTERNA DEL PERÍODO (KPIs DUALES) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
