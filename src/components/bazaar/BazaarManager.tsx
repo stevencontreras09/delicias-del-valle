@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   BazaarEvent,
@@ -120,6 +120,8 @@ export const BazaarManager: React.FC = () => {
     } else {
       setCatalogoProductos(loadSavedCatalog());
     }
+    setIsFondoModalOpen(false);
+    setFondoError(null);
   }, [activeBazaar?.id]);
 
   // Modo de edición masiva en cuadrícula de productos táctiles
@@ -312,6 +314,12 @@ export const BazaarManager: React.FC = () => {
   const [newBazaarFondo, setNewBazaarFondo] = useState('2000');
   const [newBazaarUbicacion, setNewBazaarUbicacion] = useState('');
   const [newBazaarNotas, setNewBazaarNotas] = useState('');
+
+  // Modal para ajustar el fondo de caja inicial del bazar activo
+  const [isFondoModalOpen, setIsFondoModalOpen] = useState(false);
+  const [fondoDraft, setFondoDraft] = useState('');
+  const [fondoError, setFondoError] = useState<string | null>(null);
+  const fondoInputRef = useRef<HTMLInputElement>(null);
 
   // Helpers para calcular duración en días y formatear rango de fechas del bazar
   const getBazaarDurationDays = (inicio: string, fin?: string): number => {
@@ -550,6 +558,65 @@ export const BazaarManager: React.FC = () => {
     setCurrentSubTab('pos');
   };
 
+  const validateFondoDraft = (
+    raw: string
+  ): { valid: true; amount: number } | { valid: false; error: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { valid: false, error: 'Ingresa el monto del fondo de caja inicial (puede ser 0).' };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return { valid: false, error: 'El monto debe ser un número válido mayor o igual a 0.' };
+    }
+    return { valid: true, amount: Math.round(parsed * 100) / 100 };
+  };
+
+  const handleOpenFondoModal = () => {
+    if (!activeBazaar) return;
+    setFondoDraft(String(activeBazaar.fondo_caja_inicial ?? 0));
+    setFondoError(null);
+    setIsFondoModalOpen(true);
+  };
+
+  const handleQuickAdjustFondo = (delta: number) => {
+    const validated = validateFondoDraft(fondoDraft);
+    const base = validated.valid ? validated.amount : (activeBazaar?.fondo_caja_inicial ?? 0);
+    const next = Math.max(0, Math.round((base + delta) * 100) / 100);
+    setFondoDraft(String(next));
+    setFondoError(null);
+  };
+
+  const handleSaveFondoInicial = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBazaar) return;
+    const res = validateFondoDraft(fondoDraft);
+    if (!res.valid) {
+      setFondoError(res.error);
+      fondoInputRef.current?.focus();
+      return;
+    }
+
+    const anterior = activeBazaar.fondo_caja_inicial;
+    actualizarBazaarEvent(activeBazaar.id, { fondo_caja_inicial: res.amount });
+    setIsFondoModalOpen(false);
+    setFondoError(null);
+    showToast(
+      'success',
+      'Fondo de Caja Actualizado',
+      `Se ajustó el fondo inicial de ${formatCurrency(anterior)} a ${formatCurrency(res.amount)}.`
+    );
+  };
+
+  const fondoPreview = useMemo(() => {
+    const validated = validateFondoDraft(fondoDraft);
+    const previewAmount = validated.valid ? validated.amount : (activeBazaar?.fondo_caja_inicial ?? 0);
+    const anterior = activeBazaar?.fondo_caja_inicial ?? 0;
+    const diff = Math.round((previewAmount - anterior) * 100) / 100;
+    const expectedCash = previewAmount + metricas.ventasEfectivo - metricas.gastosEfectivo;
+    return { previewAmount, diff, expectedCash };
+  }, [fondoDraft, activeBazaar?.fondo_caja_inicial, metricas.ventasEfectivo, metricas.gastosEfectivo]);
+
   const handleRegistrarGasto = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBazaar) return;
@@ -733,9 +800,21 @@ export const BazaarManager: React.FC = () => {
         {activeBazaar && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-5 border-t border-trigo-100">
             <div className="bg-canvas/80 p-3 rounded-2xl border border-trigo-200">
-              <span className="text-[10px] font-bold text-chocolate-500 uppercase tracking-wider block">
-                Fondo Caja Inicial
-              </span>
+              <div className="flex items-center justify-between gap-2 mb-0.5">
+                <span className="text-[10px] font-bold text-chocolate-500 uppercase tracking-wider">
+                  Fondo Caja Inicial
+                </span>
+                <button
+                  type="button"
+                  onClick={handleOpenFondoModal}
+                  title="Ajustar fondo de caja inicial"
+                  aria-label="Ajustar fondo de caja inicial"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-frambuesa-50 text-chocolate-700 hover:text-frambuesa-700 border border-trigo-200 hover:border-frambuesa-300 text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                >
+                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                  <span>Ajustar</span>
+                </button>
+              </div>
               <span className="text-sm sm:text-base font-bold text-chocolate-800">
                 {formatCurrency(activeBazaar.fondo_caja_inicial)}
               </span>
@@ -1847,9 +1926,21 @@ export const BazaarManager: React.FC = () => {
 
             {/* Desglose de Caja */}
             <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-dashed border-trigo-200">
+              <div className="flex items-center justify-between gap-2 py-1.5 border-b border-dashed border-trigo-200">
                 <span className="text-chocolate-600">Fondo Inicial de Caja (Cambio):</span>
-                <span className="font-bold text-chocolate-900">{formatCurrency(activeBazaar.fondo_caja_inicial)}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenFondoModal}
+                    title="Ajustar fondo inicial de caja"
+                    aria-label="Ajustar fondo inicial de caja"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-canvas hover:bg-frambuesa-50 text-chocolate-700 hover:text-frambuesa-700 border border-trigo-200 hover:border-frambuesa-300 text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                  >
+                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                    <span>Ajustar</span>
+                  </button>
+                  <span className="font-bold text-chocolate-900">{formatCurrency(activeBazaar.fondo_caja_inicial)}</span>
+                </div>
               </div>
               <div className="flex justify-between py-1.5 border-b border-dashed border-trigo-200 text-emerald-700">
                 <span>(+) Ventas Cobradas en Efectivo:</span>
@@ -2143,11 +2234,16 @@ export const BazaarManager: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="font-semibold text-chocolate-700 block mb-1">
+              <label htmlFor="new-bazaar-fondo-input" className="font-semibold text-chocolate-700 block mb-1">
                 Fondo Inicial de Caja (RD$) *
               </label>
               <input
+                id="new-bazaar-fondo-input"
+                name="new_bazaar_fondo"
                 type="number"
+                inputMode="decimal"
+                min="0"
+                step="any"
                 placeholder="2000"
                 value={newBazaarFondo}
                 onChange={(e) => setNewBazaarFondo(e.target.value)}
@@ -2311,6 +2407,160 @@ export const BazaarManager: React.FC = () => {
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal para Ajustar el Fondo de Caja Inicial del Bazar Activo */}
+      <Modal
+        isOpen={isFondoModalOpen}
+        onClose={() => {
+          setIsFondoModalOpen(false);
+          setFondoError(null);
+        }}
+        title="Ajustar Fondo de Caja Inicial"
+        subtitle={activeBazaar ? activeBazaar.nombre : undefined}
+        maxWidth="md"
+      >
+        {activeBazaar && (
+          <form onSubmit={handleSaveFondoInicial} noValidate className="space-y-4 text-xs">
+            <div>
+              <label
+                htmlFor="bazaar-fondo-inicial-input"
+                className="font-semibold text-chocolate-700 block mb-1"
+              >
+                Nuevo Fondo de Caja Inicial (RD$) <span aria-hidden="true">*</span>
+              </label>
+              <input
+                ref={fondoInputRef}
+                id="bazaar-fondo-inicial-input"
+                name="fondo_caja_inicial"
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="any"
+                enterKeyHint="done"
+                required
+                autoFocus
+                value={fondoDraft}
+                onChange={(e) => {
+                  setFondoDraft(e.target.value);
+                  if (fondoError) setFondoError(null);
+                }}
+                onBlur={(e) => {
+                  const res = validateFondoDraft(e.target.value);
+                  setFondoError(res.valid ? null : res.error);
+                }}
+                aria-invalid={Boolean(fondoError)}
+                aria-describedby={
+                  fondoError
+                    ? 'bazaar-fondo-inicial-error bazaar-fondo-inicial-help'
+                    : 'bazaar-fondo-inicial-help'
+                }
+                className={`w-full min-h-[48px] text-base font-bold text-chocolate-900 border rounded-xl px-3 py-2.5 bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400 ${
+                  fondoError ? 'border-red-500 bg-red-50/40' : 'border-trigo-300'
+                }`}
+              />
+              <p id="bazaar-fondo-inicial-help" className="text-[11px] text-chocolate-500 mt-1">
+                Monto en efectivo destinado para cambio al iniciar el evento. Se recalculará el efectivo esperado en caja.
+              </p>
+              <div aria-live="polite">
+                {fondoError && (
+                  <p
+                    id="bazaar-fondo-inicial-error"
+                    role="alert"
+                    className="mt-1.5 text-[11px] font-semibold text-red-700 flex items-center gap-1"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{fondoError}</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <span className="font-semibold text-chocolate-600 block mb-1.5 text-[11px]">
+                Ajustes rápidos:
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[-500, -100, 100, 500, 1000].map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    onClick={() => handleQuickAdjustFondo(delta)}
+                    className="px-2.5 py-1.5 rounded-xl bg-canvas hover:bg-crema text-chocolate-800 font-bold border border-trigo-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                  >
+                    {delta > 0 ? `+${delta}` : delta}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFondoDraft('0');
+                    setFondoError(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-canvas hover:bg-crema text-chocolate-600 font-bold border border-trigo-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                >
+                  RD$ 0
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-crema/60 border border-trigo-200 space-y-1.5">
+              <div className="flex items-center justify-between text-chocolate-600">
+                <span>Fondo anterior:</span>
+                <span className="font-bold text-chocolate-800">
+                  {formatCurrency(activeBazaar.fondo_caja_inicial)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-chocolate-700">
+                <span>Nuevo fondo:</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-chocolate-900">
+                    {formatCurrency(fondoPreview.previewAmount)}
+                  </span>
+                  {fondoPreview.diff !== 0 && (
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
+                        fondoPreview.diff > 0
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {fondoPreview.diff > 0
+                        ? `+${formatCurrency(fondoPreview.diff)}`
+                        : formatCurrency(fondoPreview.diff)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-1.5 border-t border-trigo-200 font-bold text-chocolate-900">
+                <span>Efectivo esperado en caja:</span>
+                <span className="text-emerald-800">
+                  {formatCurrency(fondoPreview.expectedCash)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-trigo-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFondoModalOpen(false);
+                  setFondoError(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-canvas hover:bg-crema text-chocolate-700 font-bold border border-trigo-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-frambuesa-600 hover:bg-frambuesa-700 text-white font-bold shadow-sm inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Guardar Fondo</span>
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

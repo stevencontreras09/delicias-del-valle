@@ -1068,7 +1068,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setBazaarEvents((prev) => {
             const remoteMap = new Map<string, BazaarEvent>(remoteBazaars.map((b) => [b.id, b]));
             prev.forEach((local) => {
-              if (!remoteMap.has(local.id)) {
+              const remote = remoteMap.get(local.id);
+              if (!remote) {
+                remoteMap.set(local.id, local);
+                return;
+              }
+              const localTime = local.updated_at ? new Date(local.updated_at).getTime() : 0;
+              const remoteTime = remote.updated_at ? new Date(remote.updated_at).getTime() : 0;
+              if (localTime > remoteTime) {
                 remoteMap.set(local.id, local);
               }
             });
