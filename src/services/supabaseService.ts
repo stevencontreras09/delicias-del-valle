@@ -2309,3 +2309,108 @@ export async function uploadComprobanteGastoToSupabase(file: File): Promise<{
     };
   }
 }
+
+/**
+ * Sube la foto del comprobante de transferencia de una venta de bazar a Supabase Storage.
+ * Si no hay conexión o el bucket no está configurado, comprime la imagen a Data URL como respaldo.
+ */
+export async function uploadComprobanteBazaarToSupabase(
+  file: File,
+  bazaarId: string
+): Promise<{
+  success: boolean;
+  url?: string;
+  fileName: string;
+  mimeType: string;
+  storageMode: 'supabase_storage' | 'inline_fallback';
+  error?: string;
+}> {
+  const lowerName = file.name.toLowerCase();
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(jpg|jpeg|png|webp|heic|heif)$/i.test(lowerName);
+
+  if (!isImage) {
+    return {
+      success: false,
+      fileName: file.name,
+      mimeType: file.type,
+      storageMode: 'inline_fallback',
+      error: 'Formato no soportado. Toma o selecciona una foto (JPG, PNG, WEBP).',
+    };
+  }
+
+  let uploadBlob: Blob = file;
+  let finalMime = 'image/jpeg';
+
+  try {
+    uploadBlob = await compressReceiptImage(file);
+  } catch {
+    uploadBlob = file;
+    finalMime = file.type || 'image/jpeg';
+  }
+
+  const safeBazaarId = bazaarId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'general';
+  const safeBaseName =
+    file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'comprobante-transferencia.jpg';
+  const client = getSupabaseClient();
+
+  if (client) {
+    try {
+      const uniqueId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const storagePath = `bazar/${safeBazaarId}/${uniqueId}.jpg`;
+
+      const { error: uploadErr } = await client.storage
+        .from(COMPROBANTES_BUCKET)
+        .upload(storagePath, uploadBlob, {
+          contentType: finalMime,
+          upsert: false,
+        });
+
+      if (!uploadErr) {
+        const { data: pubData } = client.storage
+          .from(COMPROBANTES_BUCKET)
+          .getPublicUrl(storagePath);
+
+        if (pubData?.publicUrl) {
+          return {
+            success: true,
+            url: pubData.publicUrl,
+            fileName: safeBaseName,
+            mimeType: finalMime,
+            storageMode: 'supabase_storage',
+          };
+        }
+      } else {
+        console.warn(
+          'Supabase Storage no disponible para comprobante de bazar, usando fallback:',
+          uploadErr.message
+        );
+      }
+    } catch (err) {
+      console.warn('Excepción subiendo comprobante de bazar a Storage, usando fallback:', err);
+    }
+  }
+
+  try {
+    const dataUrl = await blobToDataUrl(uploadBlob);
+    return {
+      success: true,
+      url: dataUrl,
+      fileName: safeBaseName,
+      mimeType: finalMime,
+      storageMode: 'inline_fallback',
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      fileName: safeBaseName,
+      mimeType: finalMime,
+      storageMode: 'inline_fallback',
+      error: err?.message || 'No se pudo procesar la foto del comprobante.',
+    };
+  }
+}

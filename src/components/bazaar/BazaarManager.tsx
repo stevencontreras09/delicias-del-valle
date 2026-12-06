@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   BazaarEvent,
+  BazaarVenta,
   BazaarVentaItem,
   MetodoPagoBazaar,
   CategoriaGastoBazaar,
@@ -38,9 +39,16 @@ import {
   X,
   RotateCcw,
   Save,
+  Camera,
+  Image as ImageIcon,
+  Eye,
+  Download,
+  Loader2,
+  ExternalLink,
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { calcularCostosReceta } from '../../utils/calculations';
+import { uploadComprobanteBazaarToSupabase } from '../../services/supabaseService';
 import { Modal } from '../ui/Modal';
 import { Badge } from '../ui/Badge';
 
@@ -122,6 +130,12 @@ export const BazaarManager: React.FC = () => {
     }
     setIsFondoModalOpen(false);
     setFondoError(null);
+    setTransferPhotoUrl('');
+    setTransferPhotoNombre('');
+    setTransferPhotoMime('');
+    setTransferUploadNotice('');
+    setPreviewTransferModal(null);
+    setAttachingVentaId(null);
   }, [activeBazaar?.id]);
 
   // Modo de edición masiva en cuadrícula de productos táctiles
@@ -347,6 +361,23 @@ export const BazaarManager: React.FC = () => {
   const [customItemNombre, setCustomItemNombre] = useState('');
   const [customItemPrecio, setCustomItemPrecio] = useState('');
 
+  // Comprobante de transferencia (foto/cámara) en POS Express y ventas registradas
+  const [transferPhotoUrl, setTransferPhotoUrl] = useState('');
+  const [transferPhotoNombre, setTransferPhotoNombre] = useState('');
+  const [transferPhotoMime, setTransferPhotoMime] = useState('');
+  const [transferUploadNotice, setTransferUploadNotice] = useState('');
+  const [isUploadingTransferPhoto, setIsUploadingTransferPhoto] = useState(false);
+  const transferCameraInputRef = useRef<HTMLInputElement>(null);
+  const transferFileInputRef = useRef<HTMLInputElement>(null);
+  const [previewTransferModal, setPreviewTransferModal] = useState<{
+    url: string;
+    nombre?: string;
+    venta?: BazaarVenta;
+  } | null>(null);
+  const [attachingVentaId, setAttachingVentaId] = useState<string | null>(null);
+  const [uploadingVentaId, setUploadingVentaId] = useState<string | null>(null);
+  const existingVentaCameraInputRef = useRef<HTMLInputElement>(null);
+
   // Estados de Gastos
   const [gastoConcepto, setGastoConcepto] = useState('');
   const [gastoMonto, setGastoMonto] = useState('');
@@ -501,9 +532,106 @@ export const BazaarManager: React.FC = () => {
     setCart((prev) => prev.filter((item) => item.id !== itemId));
   };
 
+  const handleClearTransferPhoto = () => {
+    setTransferPhotoUrl('');
+    setTransferPhotoNombre('');
+    setTransferPhotoMime('');
+    setTransferUploadNotice('');
+  };
+
+  const handleTransferPhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeBazaar) return;
+    setIsUploadingTransferPhoto(true);
+    setTransferUploadNotice('');
+
+    try {
+      const res = await uploadComprobanteBazaarToSupabase(file, activeBazaar.id);
+      if (res.success && res.url) {
+        setTransferPhotoUrl(res.url);
+        setTransferPhotoNombre(res.fileName);
+        setTransferPhotoMime(res.mimeType);
+        setTransferUploadNotice(
+          res.storageMode === 'supabase_storage'
+            ? 'Foto guardada en la nube y lista para vincular al ticket.'
+            : 'Foto comprimida y lista para guardar con este ticket.'
+        );
+        showToast(
+          'success',
+          'Comprobante Capturado',
+          'La foto de la transferencia quedó lista para guardarse al cobrar.'
+        );
+      } else {
+        const msg = res.error || 'No se pudo procesar la foto.';
+        setTransferUploadNotice(msg);
+        showToast('error', 'Error con la Foto', msg);
+      }
+    } finally {
+      setIsUploadingTransferPhoto(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleTriggerAttachPhotoToVenta = (ventaId: string) => {
+    setAttachingVentaId(ventaId);
+    existingVentaCameraInputRef.current?.click();
+  };
+
+  const handleExistingVentaPhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeBazaar || !attachingVentaId) {
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    const targetVentaId = attachingVentaId;
+    setUploadingVentaId(targetVentaId);
+
+    try {
+      const res = await uploadComprobanteBazaarToSupabase(file, activeBazaar.id);
+      if (res.success && res.url) {
+        let updatedVenta: BazaarVenta | undefined;
+        const updatedVentas = activeBazaar.ventas.map((v) => {
+          if (v.id !== targetVentaId) return v;
+          updatedVenta = {
+            ...v,
+            comprobante_url: res.url,
+            comprobante_nombre: res.fileName,
+            comprobante_mime: res.mimeType,
+          };
+          return updatedVenta;
+        });
+
+        actualizarBazaarEvent(activeBazaar.id, { ventas: updatedVentas });
+
+        if (previewTransferModal?.venta?.id === targetVentaId && updatedVenta) {
+          setPreviewTransferModal({
+            url: res.url,
+            nombre: res.fileName,
+            venta: updatedVenta,
+          });
+        }
+
+        showToast(
+          'success',
+          'Comprobante Guardado',
+          res.storageMode === 'supabase_storage'
+            ? 'La foto de la transferencia se guardó en la nube.'
+            : 'La foto de la transferencia se guardó en la venta.'
+        );
+      } else {
+        showToast('error', 'Error con la Foto', res.error || 'No se pudo guardar el comprobante.');
+      }
+    } finally {
+      setUploadingVentaId(null);
+      setAttachingVentaId(null);
+      if (e.target) e.target.value = '';
+    }
+  };
+
   const handleCobrarVenta = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeBazaar) return;
+    if (!activeBazaar || isUploadingTransferPhoto) return;
     if (cart.length === 0) {
       alert('Por favor selecciona al menos un producto para despachar.');
       return;
@@ -520,15 +648,25 @@ export const BazaarManager: React.FC = () => {
       metodo_pago: metodoPago,
       dinero_recibido: metodoPago === 'efectivo' ? dineroRecibidoNum : undefined,
       cambio_devuelto: metodoPago === 'efectivo' ? cambioDevuelto : undefined,
+      comprobante_url: metodoPago === 'transferencia' && transferPhotoUrl ? transferPhotoUrl : undefined,
+      comprobante_nombre:
+        metodoPago === 'transferencia' && transferPhotoUrl
+          ? transferPhotoNombre || 'comprobante-transferencia.jpg'
+          : undefined,
+      comprobante_mime:
+        metodoPago === 'transferencia' && transferPhotoUrl
+          ? transferPhotoMime || 'image/jpeg'
+          : undefined,
       cliente_nombre: clienteNombre.trim() || undefined,
       cliente_telefono: clienteTelefono.trim() || undefined,
     });
 
-    // Limpiar carrito para la siguiente venta inmediata
+    // Limpiar carrito y comprobante para la siguiente venta inmediata
     setCart([]);
     setDineroRecibido('');
     setClienteNombre('');
     setClienteTelefono('');
+    handleClearTransferPhoto();
   };
 
   const handleCrearNuevoBazaar = (e: React.FormEvent) => {
@@ -1479,6 +1617,126 @@ export const BazaarManager: React.FC = () => {
                 </div>
               </div>
 
+              {/* Captura de Comprobante de Transferencia */}
+              {metodoPago === 'transferencia' && (
+                <div className="p-3 bg-canvas rounded-2xl border border-trigo-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-chocolate-700 uppercase tracking-wider flex items-center gap-1">
+                      <Camera className="w-3.5 h-3.5 text-frambuesa-600" aria-hidden="true" />
+                      <span>Comprobante de Transferencia</span>
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-chocolate-600 border border-trigo-200">
+                      Foto / Captura
+                    </span>
+                  </div>
+
+                  <input
+                    ref={transferCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleTransferPhotoSelected}
+                    className="hidden"
+                    aria-label="Tomar foto del comprobante de transferencia"
+                  />
+                  <input
+                    ref={transferFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleTransferPhotoSelected}
+                    className="hidden"
+                    aria-label="Subir foto del comprobante de transferencia"
+                  />
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isUploadingTransferPhoto}
+                      onClick={() => transferCameraInputRef.current?.click()}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-chocolate-800 hover:bg-chocolate-900 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                    >
+                      {isUploadingTransferPhoto ? (
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Camera className="w-4 h-4" aria-hidden="true" />
+                      )}
+                      <span>Tomar Foto</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isUploadingTransferPhoto}
+                      onClick={() => transferFileInputRef.current?.click()}
+                      className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-crema text-chocolate-800 border border-trigo-300 text-xs font-bold transition-all disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                    >
+                      <ImageIcon className="w-4 h-4" aria-hidden="true" />
+                      <span>Subir Foto</span>
+                    </button>
+                  </div>
+
+                  <div aria-live="polite">
+                    {transferUploadNotice && (
+                      <p className="text-[11px] text-chocolate-700 bg-white px-2.5 py-1.5 rounded-xl border border-trigo-200">
+                        {transferUploadNotice}
+                      </p>
+                    )}
+                  </div>
+
+                  {transferPhotoUrl && (
+                    <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white border border-emerald-200">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewTransferModal({
+                            url: transferPhotoUrl,
+                            nombre: transferPhotoNombre || 'comprobante-transferencia.jpg',
+                          })
+                        }
+                        className="shrink-0 rounded-lg overflow-hidden border border-trigo-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                        title="Ampliar vista previa del comprobante"
+                      >
+                        <img
+                          src={transferPhotoUrl}
+                          alt="Vista previa del comprobante de transferencia"
+                          className="w-12 h-12 object-cover"
+                        />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold text-chocolate-900 truncate">
+                          {transferPhotoNombre || 'comprobante-transferencia.jpg'}
+                        </p>
+                        <p className="text-[10px] font-semibold text-emerald-700">
+                          Listo para guardar al cobrar
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewTransferModal({
+                            url: transferPhotoUrl,
+                            nombre: transferPhotoNombre || 'comprobante-transferencia.jpg',
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg bg-canvas hover:bg-crema text-chocolate-700 border border-trigo-200 text-[10px] font-bold inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                        title="Ver foto completa"
+                      >
+                        <Eye className="w-3 h-3" aria-hidden="true" />
+                        <span>Ver</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearTransferPhoto}
+                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                        title="Quitar foto"
+                        aria-label="Quitar foto del comprobante"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Calculadora de Cambio en Efectivo (DOP) */}
               {metodoPago === 'efectivo' && totalCarrito > 0 && (
                 <div className="p-3 bg-canvas rounded-2xl border border-trigo-200 space-y-2.5">
@@ -1555,13 +1813,119 @@ export const BazaarManager: React.FC = () => {
               {/* Botón Principal de Cobro */}
               <button
                 type="submit"
-                disabled={cart.length === 0}
+                disabled={cart.length === 0 || isUploadingTransferPhoto}
                 className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 disabled:opacity-40 text-white font-bold text-sm shadow-md shadow-emerald-700/20 active:scale-98 transition-all flex items-center justify-center gap-2"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>COBRAR Y DESPACHAR ({formatCurrency(totalCarrito)})</span>
+                {isUploadingTransferPhoto ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>
+                  {isUploadingTransferPhoto
+                    ? 'Guardando comprobante...'
+                    : `COBRAR Y DESPACHAR (${formatCurrency(totalCarrito)})`}
+                </span>
               </button>
             </form>
+
+            {/* Ventas Recientes del Bazar (con comprobantes de transferencia) */}
+            {activeBazaar.ventas.length > 0 && (
+              <div className="bg-white rounded-3xl p-4 sm:p-5 border border-trigo-200/90 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-trigo-100">
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-frambuesa-600" aria-hidden="true" />
+                    <h3 className="text-xs font-serif font-bold text-chocolate-900">
+                      Ventas Recientes del Bazar
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-bold text-chocolate-500">
+                    {activeBazaar.ventas.length}{' '}
+                    {activeBazaar.ventas.length === 1 ? 'ticket' : 'tickets'}
+                  </span>
+                </div>
+
+                <div className="space-y-2 max-h-80 overflow-y-auto scrollbar-thin pr-1">
+                  {activeBazaar.ventas.slice(0, 15).map((v) => {
+                    const totalItemsVenta = v.items.reduce((sum, it) => sum + it.cantidad, 0);
+                    const isUploadingThis = uploadingVentaId === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        className="p-2.5 rounded-2xl bg-canvas border border-trigo-200/80 text-xs flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-chocolate-900">{v.folio}</span>
+                            <span className="text-[10px] text-chocolate-500">• {v.hora}</span>
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md capitalize border ${
+                                v.metodo_pago === 'transferencia'
+                                  ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                  : v.metodo_pago === 'tarjeta'
+                                  ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {v.metodo_pago}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-chocolate-600 truncate mt-0.5">
+                            {totalItemsVenta} {totalItemsVenta === 1 ? 'artículo' : 'artículos'}
+                            {v.cliente_nombre ? ` • ${v.cliente_nombre}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-bold text-chocolate-900">
+                            {formatCurrency(v.total)}
+                          </span>
+
+                          {v.comprobante_url ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewTransferModal({
+                                  url: v.comprobante_url!,
+                                  nombre: v.comprobante_nombre,
+                                  venta: v,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xl bg-white hover:bg-crema text-chocolate-800 border border-trigo-300 text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                              title="Ver foto del comprobante"
+                            >
+                              <img
+                                src={v.comprobante_url}
+                                alt={`Comprobante ${v.folio}`}
+                                className="w-5 h-5 rounded object-cover border border-trigo-200"
+                              />
+                              <span>Ver foto</span>
+                            </button>
+                          ) : (
+                            v.metodo_pago === 'transferencia' && (
+                              <button
+                                type="button"
+                                disabled={isUploadingThis}
+                                onClick={() => handleTriggerAttachPhotoToVenta(v.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-white hover:bg-frambuesa-50 text-frambuesa-700 border border-frambuesa-200 text-[10px] font-bold transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                                title="Tomar o adjuntar foto de la transferencia"
+                              >
+                                {isUploadingThis ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Camera className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>Tomar foto</span>
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1954,7 +2318,87 @@ export const BazaarManager: React.FC = () => {
                 <span className="text-chocolate-900">Total Efectivo Físico Esperado en Caja:</span>
                 <span className="text-emerald-800 text-base">{formatCurrency(metricas.efectivoEsperadoCaja)}</span>
               </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-blue-50/70 border border-blue-200/80 text-[11px]">
+                  <span className="text-blue-800 font-semibold">Transferencias:</span>
+                  <span className="font-bold text-blue-950">{formatCurrency(metricas.ventasTransferencia)}</span>
+                </div>
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-purple-50/70 border border-purple-200/80 text-[11px]">
+                  <span className="text-purple-800 font-semibold">Tarjetas:</span>
+                  <span className="font-bold text-purple-950">{formatCurrency(metricas.ventasTarjeta)}</span>
+                </div>
+              </div>
             </div>
+
+            {(() => {
+              const transferSales = activeBazaar.ventas.filter((v) => v.metodo_pago === 'transferencia');
+              if (transferSales.length === 0) return null;
+              return (
+                <div className="p-3.5 bg-canvas rounded-2xl border border-trigo-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-chocolate-800 flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-frambuesa-600" aria-hidden="true" />
+                      <span>Comprobantes de Transferencia ({transferSales.length})</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-chocolate-500">
+                      {transferSales.filter((v) => Boolean(v.comprobante_url)).length} con foto
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto scrollbar-thin pr-1">
+                    {transferSales.map((v) => {
+                      const isUploadingThis = uploadingVentaId === v.id;
+                      return (
+                        <div
+                          key={v.id}
+                          className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-trigo-200 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-chocolate-900">{v.folio}</span>
+                            <span className="text-chocolate-500 text-[11px]"> • {v.hora}</span>
+                            {v.cliente_nombre && (
+                              <span className="text-chocolate-600 text-[11px]"> • {v.cliente_nombre}</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold text-chocolate-900">{formatCurrency(v.total)}</span>
+                            {v.comprobante_url ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewTransferModal({
+                                    url: v.comprobante_url!,
+                                    nombre: v.comprobante_nombre,
+                                    venta: v,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                              >
+                                <Eye className="w-3 h-3" aria-hidden="true" />
+                                <span>Ver Comprobante</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isUploadingThis}
+                                onClick={() => handleTriggerAttachPhotoToVenta(v.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-frambuesa-50 hover:bg-frambuesa-100 text-frambuesa-700 border border-frambuesa-200 text-[10px] font-bold transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                              >
+                                {isUploadingThis ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Camera className="w-3 h-3" aria-hidden="true" />
+                                )}
+                                <span>Adjuntar Foto</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Comparación con Efectivo Contado */}
             <div className="p-4 bg-crema/60 rounded-2xl border border-trigo-200 space-y-3">
@@ -2560,6 +3004,98 @@ export const BazaarManager: React.FC = () => {
               </button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      <input
+        ref={existingVentaCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleExistingVentaPhotoSelected}
+        className="hidden"
+        aria-label="Adjuntar foto de comprobante a venta registrada"
+      />
+
+      {/* Modal Visor de Comprobante de Transferencia */}
+      <Modal
+        isOpen={previewTransferModal !== null}
+        onClose={() => setPreviewTransferModal(null)}
+        title={
+          previewTransferModal?.venta
+            ? `Comprobante ${previewTransferModal.venta.folio}`
+            : 'Vista Previa de Comprobante'
+        }
+        subtitle={
+          previewTransferModal?.venta
+            ? `${previewTransferModal.venta.hora} • ${formatCurrency(previewTransferModal.venta.total)}${
+                previewTransferModal.venta.cliente_nombre
+                  ? ` • ${previewTransferModal.venta.cliente_nombre}`
+                  : ''
+              }`
+            : previewTransferModal?.nombre
+        }
+        maxWidth="xl"
+      >
+        {previewTransferModal && (
+          <div className="space-y-4 text-xs">
+            <div className="p-2 bg-canvas rounded-2xl border border-trigo-200 flex items-center justify-center">
+              <img
+                src={previewTransferModal.url}
+                alt={previewTransferModal.nombre || 'Comprobante de transferencia'}
+                className="max-h-[65vh] w-auto mx-auto rounded-xl object-contain"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-trigo-100">
+              <div className="flex items-center gap-2 flex-wrap">
+                {previewTransferModal.venta && (
+                  <button
+                    type="button"
+                    disabled={uploadingVentaId === previewTransferModal.venta.id}
+                    onClick={() => handleTriggerAttachPhotoToVenta(previewTransferModal.venta!.id)}
+                    className="px-3.5 py-2 rounded-xl bg-chocolate-800 hover:bg-chocolate-900 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                  >
+                    {uploadingVentaId === previewTransferModal.venta.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Cambiar Foto</span>
+                  </button>
+                )}
+
+                <a
+                  href={previewTransferModal.url}
+                  download={previewTransferModal.nombre || 'comprobante-transferencia.jpg'}
+                  className="px-3.5 py-2 rounded-xl bg-canvas hover:bg-crema text-chocolate-800 font-bold border border-trigo-300 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Descargar</span>
+                </a>
+
+                {previewTransferModal.url.startsWith('http') && (
+                  <a
+                    href={previewTransferModal.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-canvas hover:bg-crema text-chocolate-800 font-bold border border-trigo-300 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Abrir aparte</span>
+                  </a>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPreviewTransferModal(null)}
+                className="px-4 py-2 rounded-xl bg-frambuesa-600 hover:bg-frambuesa-700 text-white font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-frambuesa-400"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
     </div>

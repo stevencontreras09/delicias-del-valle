@@ -391,6 +391,9 @@ export interface BazaarVenta {
   metodo_pago: MetodoPagoBazaar;
   dinero_recibido?: number;
   cambio_devuelto?: number;
+  comprobante_url?: string;
+  comprobante_nombre?: string;
+  comprobante_mime?: string;
   cliente_nombre?: string;
   cliente_telefono?: string;
   notas?: string;

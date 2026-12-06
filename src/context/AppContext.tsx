@@ -517,7 +517,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   useEffect(() => {
-    localStorage.setItem('delicias_bazaar_events', JSON.stringify(bazaarEvents));
+    try {
+      localStorage.setItem('delicias_bazaar_events', JSON.stringify(bazaarEvents));
+    } catch (err) {
+      console.warn('No se pudo guardar bazaar_events en localStorage:', err);
+    }
     if (isSupabaseConfigured()) {
       syncBazaarEventsToSupabase(bazaarEvents);
     }
