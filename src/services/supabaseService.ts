@@ -692,6 +692,23 @@ export async function syncRecetaToSupabase(receta: Receta): Promise<{ success: b
   }
 }
 
+const OPTIONAL_PEDIDO_COLUMNS = new Set([
+  'maps_url',
+  'cliente_id',
+  'checklist_completado',
+  'tipo_despacho',
+  'zona_delivery_id',
+  'costo_delivery',
+  'punto_referencia',
+  'repartidor_nombre',
+  'repartidor_telefono',
+  'cobro_delivery_al_recibir',
+  'notas',
+  'notas_cocina',
+  'descripcion',
+  'saldo_pendiente',
+]);
+
 /**
  * Sube un nuevo pedido y descuenta inventario en Supabase
  */
@@ -700,7 +717,7 @@ export async function syncPedidoToSupabase(pedido: Pedido): Promise<boolean> {
   if (!client) return false;
 
   try {
-    const payload: any = {
+    const payload: Record<string, any> = {
       id: pedido.id,
       cotizacion_id: pedido.cotizacion_id || null,
       cliente_id: pedido.cliente_id || null,
@@ -718,7 +735,6 @@ export async function syncPedidoToSupabase(pedido: Pedido): Promise<boolean> {
       anticipo_pagado: pedido.anticipo_pagado,
       saldo_pendiente: pedido.saldo_pendiente,
       estado: pedido.estado,
-      checklist_completado: pedido.checklist_completado,
       inventario_descontado: pedido.inventario_descontado,
       tipo_despacho: pedido.tipo_despacho || (pedido.tipo_entrega === 'domicilio' ? 'delivery' : 'retiro'),
       zona_delivery_id: pedido.zona_delivery_id || null,
@@ -729,27 +745,94 @@ export async function syncPedidoToSupabase(pedido: Pedido): Promise<boolean> {
       cobro_delivery_al_recibir: Boolean(pedido.cobro_delivery_al_recibir),
       updated_at: new Date().toISOString(),
     };
+    if (pedido.checklist_completado !== undefined) {
+      payload.checklist_completado = pedido.checklist_completado;
+    }
+    if (pedido.maps_url) {
+      payload.maps_url = pedido.maps_url;
+    }
+
+    let pedDb: any = null;
+    let pedErr: any = null;
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = await client.from('pedidos').upsert(payload).select().single();
+      pedDb = res.data;
+      pedErr = res.error;
+      if (!pedErr) break;
+
+      const msg = String(pedErr.message || '');
+      const details = String(pedErr.details || '');
+      const errText = `${msg} ${details}`;
+      console.warn('Error en upsert de pedidos en Supabase (reintentando si aplica):', pedErr.code, msg);
+
+      let mutated = false;
+
+      // Caso A: Violación de clave foránea (ej. cotización ya eliminada o zona/cliente inexistente)
+      if (pedErr.code === '23503' || errText.toLowerCase().includes('foreign key')) {
+        if (errText.includes('cotizacion_id') && payload.cotizacion_id !== null) {
+          payload.cotizacion_id = null;
+          mutated = true;
+        } else if (errText.includes('zona_delivery_id') && payload.zona_delivery_id !== null) {
+          payload.zona_delivery_id = null;
+          mutated = true;
+        } else if (errText.includes('cliente_id') && payload.cliente_id !== null) {
+          payload.cliente_id = null;
+          mutated = true;
+        }
+      }
+
+      // Caso B: Columna generada (ej. saldo_pendiente GENERATED ALWAYS AS)
+      if (!mutated && (pedErr.code === '428C9' || msg.toLowerCase().includes('generated column'))) {
+        if ('saldo_pendiente' in payload) {
+          delete payload.saldo_pendiente;
+          mutated = true;
+        }
+      }
+
+      // Caso C: Columna opcional ausente en el esquema de Supabase
+      if (
+        !mutated &&
+        (pedErr.code === 'PGRST204' ||
+          pedErr.code === '42703' ||
+          msg.includes('Could not find the'))
+      ) {
+        const match = msg.match(/'([^']+)' column/) || msg.match(/column "([^"]+)"/);
+        const missingCol = match?.[1];
+        if (missingCol && missingCol in payload && OPTIONAL_PEDIDO_COLUMNS.has(missingCol)) {
+          delete payload[missingCol];
+          mutated = true;
+        } else {
+          for (const optCol of OPTIONAL_PEDIDO_COLUMNS) {
+            if (optCol in payload) {
+              delete payload[optCol];
+              mutated = true;
+            }
+          }
+        }
+      }
+
+      if (!mutated) break;
+    }
+
+    if (pedErr || !pedDb) {
+      console.error('Error definitivo guardando pedido en Supabase:', pedErr, payload);
+      return false;
+    }
+
     if (pedido.maps_url || pedido.direccion_entrega || pedido.punto_referencia) {
-      await persistUbicacionMetaInSupabase('pedidos', String(pedido.id), {
-        maps_url: pedido.maps_url || undefined,
-        direccion_entrega: pedido.direccion_entrega || undefined,
-        punto_referencia: pedido.punto_referencia || undefined,
-        zona_delivery_id: pedido.zona_delivery_id ?? null,
-        updated_at: new Date().toISOString(),
-      }, pedido.numero_factura ? [pedido.numero_factura] : []);
+      try {
+        await persistUbicacionMetaInSupabase('pedidos', String(pedDb.id), {
+          maps_url: pedido.maps_url || undefined,
+          direccion_entrega: pedido.direccion_entrega || undefined,
+          punto_referencia: pedido.punto_referencia || undefined,
+          zona_delivery_id: pedido.zona_delivery_id ?? null,
+          updated_at: new Date().toISOString(),
+        }, pedido.numero_factura ? [pedido.numero_factura] : []);
+      } catch (metaErr) {
+        console.warn('No se pudo guardar metadata de ubicación para el pedido:', metaErr);
+      }
     }
-    if (pedido.maps_url) payload.maps_url = pedido.maps_url;
-
-    let { data: pedDb, error: pedErr } = await client.from('pedidos').upsert(payload).select().single();
-
-    if (pedErr && (pedErr.message?.includes('maps_url') || pedErr.code === 'PGRST204')) {
-      delete payload.maps_url;
-      const retry = await client.from('pedidos').upsert(payload).select().single();
-      pedDb = retry.data;
-      pedErr = retry.error;
-    }
-
-    if (pedErr) return false;
 
     // Eliminar e insertar items
     await client.from('pedido_items').delete().eq('pedido_id', pedDb.id);
@@ -780,25 +863,29 @@ export async function syncPedidoToSupabase(pedido: Pedido): Promise<boolean> {
           pedido_id: pedDb.id,
           receta_id: item.receta_id || null,
           receta_nombre: item.receta_nombre,
-          tamano_porciones: item.tamano_porciones,
-          masa_base: item.masa_base,
-          relleno: item.relleno,
-          decoracion: item.decoracion,
+          tamano_porciones: item.tamano_porciones || (item.es_extra ? 'Extra de la orden' : 'Estándar'),
+          masa_base: item.masa_base || 'No aplica',
+          relleno: item.relleno || 'No aplica',
+          decoracion: item.decoracion || 'Estándar',
           dedicatoria: item.dedicatoria || '',
           extras_texto: extrasTexto,
-          cantidad: item.cantidad,
-          precio_unitario: item.precio_unitario,
-          subtotal: item.subtotal,
+          cantidad: item.cantidad || 1,
+          precio_unitario: item.precio_unitario || 0,
+          subtotal: item.subtotal || 0,
           factor_receta: item.factor_receta || 1,
         };
       });
-      await client.from('pedido_items').insert(itemRows);
+      const { error: itemsErr } = await client.from('pedido_items').insert(itemRows);
+      if (itemsErr) {
+        console.error('Error al insertar pedido_items en Supabase:', itemsErr);
+      }
     }
 
-    // Pagos con conciliación bancaria
+    // Pagos con conciliación bancaria (solo montos > 0 por restricción CHECK)
     await client.from('pagos').delete().eq('pedido_id', pedDb.id);
-    if (pedido.pagos && pedido.pagos.length > 0) {
-      const pagoRows = pedido.pagos.map(p => ({
+    const validPagos = (pedido.pagos || []).filter((p) => Number(p.monto) > 0);
+    if (validPagos.length > 0) {
+      const pagoRows = validPagos.map(p => ({
         pedido_id: pedDb.id,
         monto: p.monto,
         metodo: p.metodo,
@@ -810,11 +897,27 @@ export async function syncPedidoToSupabase(pedido: Pedido): Promise<boolean> {
         tipo_pago: p.tipo_pago,
         fecha: p.fecha || new Date().toISOString(),
       }));
-      await client.from('pagos').insert(pagoRows);
+      let { error: pagosErr } = await client.from('pagos').insert(pagoRows);
+      if (pagosErr && (pagosErr.code === 'PGRST204' || pagosErr.code === '42703')) {
+        const minPagoRows = validPagos.map(p => ({
+          pedido_id: pedDb.id,
+          monto: p.monto,
+          metodo: p.metodo,
+          referencia: p.referencia || p.numero_referencia || '',
+          tipo_pago: p.tipo_pago,
+          fecha: p.fecha || new Date().toISOString(),
+        }));
+        const retryPagos = await client.from('pagos').insert(minPagoRows);
+        pagosErr = retryPagos.error;
+      }
+      if (pagosErr) {
+        console.error('Error al insertar pagos en Supabase:', pagosErr);
+      }
     }
 
     return true;
-  } catch {
+  } catch (err) {
+    console.error('Excepción en syncPedidoToSupabase:', err);
     return false;
   }
 }

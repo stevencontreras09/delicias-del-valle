@@ -2182,6 +2182,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       zona_delivery_id: newPedido.zona_delivery_id,
     });
 
+    lastLocalMutationTimeRef.current = Date.now();
+    pendingPedidoEditsRef.current.set(nextId, { pedido: newPedido, timestamp: Date.now() });
+    pendingPedidoEditsRef.current.set(numero_factura, { pedido: newPedido, timestamp: Date.now() });
+
     setPedidos((prev) => [newPedido, ...prev]);
     showToast(
       'success',
@@ -2191,8 +2195,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     playSuccessChime();
 
     if (isSupabaseConfigured()) {
-      syncPedidoToSupabase(newPedido);
-      broadcastChange('registró', 'el pedido', `${numero_factura} (${newPedido.cliente_nombre})`, nextId);
+      void (async () => {
+        const synced = await syncPedidoToSupabase(newPedido);
+        if (synced) {
+          broadcastChange('registró', 'el pedido', `${numero_factura} (${newPedido.cliente_nombre})`, nextId);
+        } else {
+          showToast(
+            'error',
+            'Error de Sincronización',
+            `El pedido ${numero_factura} se creó localmente pero no se pudo guardar en Supabase.`
+          );
+        }
+      })();
     }
 
     return newPedido;
@@ -2267,7 +2281,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nuevoPedido: Pedido = {
       id: nextId,
-      cotizacion_id: cot.id,
+      cotizacion_id: undefined,
       numero_factura,
       descripcion: cot.descripcion,
       cliente_nombre: sanitizeInput(cot.cliente_nombre),
@@ -2295,18 +2309,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saldo_pendiente,
       estado: 'confirmado',
       inventario_descontado: false,
+      notas_cocina: `Convertido desde cotización ${cot.codigo}${cot.notas ? ` • ${cot.notas}` : ''}`,
       created_at: new Date().toISOString(),
-      pagos: [
-        {
-          id: `pago-${Date.now()}`,
-          pedido_id: nextId,
-          fecha: new Date().toISOString(),
-          monto: anticipo,
-          metodo: 'transferencia',
-          referencia: `Anticipo 50% de ${cot.codigo}`,
-          tipo_pago: 'anticipo_50',
-        },
-      ],
+      pagos: anticipo > 0
+        ? [
+            {
+              id: `pago-${Date.now()}`,
+              pedido_id: nextId,
+              fecha: new Date().toISOString(),
+              monto: anticipo,
+              metodo: 'transferencia',
+              referencia: `Anticipo 50% de ${cot.codigo}`,
+              tipo_pago: 'anticipo_50',
+            },
+          ]
+        : [],
     };
 
     descontarInventarioPorPedido(nuevoPedido);
@@ -2323,13 +2340,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       zona_delivery_id: nuevoPedido.zona_delivery_id,
     });
 
+    lastLocalMutationTimeRef.current = Date.now();
+    pendingPedidoEditsRef.current.set(nextId, { pedido: nuevoPedido, timestamp: Date.now() });
+    pendingPedidoEditsRef.current.set(numero_factura, { pedido: nuevoPedido, timestamp: Date.now() });
+
     setPedidos((prev) => [nuevoPedido, ...prev]);
 
-    // Eliminar la cotización de cotizaciones una vez que pasa a ser un pedido confirmado
+    // Eliminar la cotización localmente una vez que pasa a ser un pedido confirmado
     setCotizaciones((prev) => prev.filter((c) => c.id !== cotizacionId));
-    if (isSupabaseConfigured()) {
-      deleteCotizacionFromSupabase(cotizacionId);
-    }
 
     showToast(
       'success',
@@ -2340,8 +2358,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
 
     if (isSupabaseConfigured()) {
-      syncPedidoToSupabase(nuevoPedido);
-      broadcastChange('convirtió a pedido', 'la cotización', `${cot.codigo} -> Factura ${numero_factura}`, nextId);
+      void (async () => {
+        const synced = await syncPedidoToSupabase(nuevoPedido);
+        if (synced) {
+          await deleteCotizacionFromSupabase(cotizacionId);
+          broadcastChange('convirtió a pedido', 'la cotización', `${cot.codigo} -> Factura ${numero_factura}`, nextId);
+        } else {
+          setCotizaciones((prev) => (prev.some((c) => c.id === cot.id) ? prev : [cot, ...prev]));
+          showToast(
+            'error',
+            'No se Pudo Guardar en Supabase',
+            `El pedido ${numero_factura} no pudo sincronizarse con la nube. Se conservó la cotización ${cot.codigo} para evitar pérdida de datos.`
+          );
+        }
+      })();
     }
 
     return nuevoPedido;
