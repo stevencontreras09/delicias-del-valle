@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import logoDelicias from '../../assets/logo_delicias.jpg';
 import { getSupabaseClient } from '../../utils/supabaseClient';
 import {
   fetchPublicOrderForTracking,
@@ -49,6 +50,9 @@ import {
   ShieldCheck,
   Clock,
   X,
+  Crosshair,
+  Sparkles,
+  Heart,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -62,39 +66,39 @@ const createDriverMarkerIcon = () =>
   L.divIcon({
     className: 'custom-live-driver-pin',
     html: `
-      <div style="position:relative; width:44px; height:44px; display:flex; align-items:center; justify-content:center;">
-        <span style="position:absolute; inset:0; border-radius:9999px; background:rgba(14,165,233,0.35); animation:ping 1.6s cubic-bezier(0,0,0.2,1) infinite;"></span>
-        <div style="position:relative; width:38px; height:38px; border-radius:9999px; background:#0284c7; color:#ffffff; border:3px solid #ffffff; box-shadow:0 6px 14px rgba(2,132,199,0.45); display:flex; align-items:center; justify-content:center; font-size:18px;">
+      <div style="position:relative; width:48px; height:48px; display:flex; align-items:center; justify-content:center;">
+        <span style="position:absolute; inset:0; border-radius:9999px; background:rgba(233,30,99,0.32); animation:ping 1.6s cubic-bezier(0,0,0.2,1) infinite;"></span>
+        <div style="position:relative; width:40px; height:40px; border-radius:9999px; background:linear-gradient(135deg,#E91E63,#AD1457); color:#ffffff; border:3px solid #ffffff; box-shadow:0 6px 16px rgba(233,30,99,0.45); display:flex; align-items:center; justify-content:center; font-size:19px;">
           🛵
         </div>
       </div>
     `,
-    iconSize: [44, 44],
-    iconAnchor: [22, 22],
+    iconSize: [48, 48],
+    iconAnchor: [24, 24],
   });
 
 const createWorkshopMarkerIcon = () =>
   L.divIcon({
     className: 'custom-workshop-pin',
     html: `
-      <div style="width:36px; height:36px; border-radius:9999px; background:#5D4037; color:#ffffff; border:3px solid #ffffff; box-shadow:0 4px 12px rgba(0,0,0,0.35); display:flex; align-items:center; justify-content:center; font-size:17px;">
+      <div style="width:40px; height:40px; border-radius:9999px; background:linear-gradient(135deg,#5D4037,#3E2723); color:#FDF4E0; border:3px solid #EAD8C3; box-shadow:0 6px 14px rgba(62,39,35,0.4); display:flex; align-items:center; justify-content:center; font-size:18px;">
         🏬
       </div>
     `,
-    iconSize: [36, 36],
-    iconAnchor: [18, 18],
+    iconSize: [40, 40],
+    iconAnchor: [20, 20],
   });
 
 const createClientMarkerIcon = () =>
   L.divIcon({
     className: 'custom-client-dest-pin',
     html: `
-      <div style="width:38px; height:38px; border-radius:9999px; background:#E91E63; color:#ffffff; border:3px solid #ffffff; box-shadow:0 5px 14px rgba(233,30,99,0.45); display:flex; align-items:center; justify-content:center; font-size:18px;">
+      <div style="width:40px; height:40px; border-radius:9999px; background:linear-gradient(135deg,#C5A076,#7E5F3B); color:#ffffff; border:3px solid #ffffff; box-shadow:0 6px 14px rgba(93,64,55,0.42); display:flex; align-items:center; justify-content:center; font-size:18px;">
         🏠
       </div>
     `,
-    iconSize: [38, 38],
-    iconAnchor: [19, 19],
+    iconSize: [40, 40],
+    iconAnchor: [20, 20],
   });
 
 const escapeHtml = (value: string): string =>
@@ -104,13 +108,16 @@ const escapeHtml = (value: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-const formatSignalAge = (timestampMs: number, nowMs: number): { label: string; tone: 'fresh' | 'warm' | 'stale' } => {
+const formatSignalAge = (
+  timestampMs: number,
+  nowMs: number
+): { label: string; tone: 'fresh' | 'warm' | 'stale' } => {
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 10) return { label: 'Actualizado hace unos segundos', tone: 'fresh' };
-  if (diffSec < 45) return { label: `Actualizado hace ${diffSec} s`, tone: 'fresh' };
+  if (diffSec < 12) return { label: 'Hace unos segundos', tone: 'fresh' };
+  if (diffSec < 45) return { label: `Hace ${diffSec} s`, tone: 'fresh' };
   if (diffSec < 180) {
     const mins = Math.max(1, Math.round(diffSec / 60));
-    return { label: `Actualizado hace ${mins} min`, tone: 'warm' };
+    return { label: `Hace ${mins} min`, tone: 'warm' };
   }
   const mins = Math.round(diffSec / 60);
   return { label: `Última señal hace ${mins} min`, tone: 'stale' };
@@ -121,6 +128,270 @@ const formatEstimatedClockTime = (minutesFromNow: number, nowMs: number): string
   return arrival.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit', hour12: true });
 };
 
+// ============================================================================
+// COMPONENTE DEDICADO DEL MAPA DE RUTA EN VIVO (Garantiza montaje limpio en DOM)
+// ============================================================================
+interface LiveTrackingRouteMapProps {
+  routeOrigin: { lat: number; lng: number; label: string; isLiveDriver: boolean };
+  clientCoords: { lat: number; lng: number } | null;
+  direccionEntrega?: string;
+  signalAgeInfo: { label: string; tone: 'fresh' | 'warm' | 'stale' } | null;
+  onRoadMetrics: (metrics: { km: number; minutes: number } | null) => void;
+}
+
+const LiveTrackingRouteMap: React.FC<LiveTrackingRouteMapProps> = ({
+  routeOrigin,
+  clientCoords,
+  direccionEntrega,
+  signalAgeInfo,
+  onRoadMetrics,
+}) => {
+  const [mapLayerType, setMapLayerType] = useState<'roadmap' | 'hybrid'>('roadmap');
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const overlayGroupRef = useRef<L.LayerGroup | null>(null);
+  const lastBoundsRef = useRef<L.LatLngBounds | null>(null);
+
+  // 1. Inicializar Leaflet una sola vez cuando el contenedor ya existe en el DOM
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || mapInstanceRef.current) return;
+
+    const initialCenter: [number, number] = [routeOrigin.lat, routeOrigin.lng];
+    const map = L.map(container, {
+      center: initialCenter,
+      zoom: 14,
+      zoomControl: true,
+      attributionControl: false,
+    });
+
+    const tileLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es', {
+      maxZoom: 20,
+    }).addTo(map);
+
+    let switchedToBackup = false;
+    tileLayer.on('tileerror', () => {
+      if (!switchedToBackup) {
+        switchedToBackup = true;
+        tileLayer.setUrl('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+      }
+    });
+
+    const group = L.layerGroup().addTo(map);
+
+    mapInstanceRef.current = map;
+    tileLayerRef.current = tileLayer;
+    overlayGroupRef.current = group;
+
+    const t1 = window.setTimeout(() => map.invalidateSize(), 60);
+    const t2 = window.setTimeout(() => {
+      map.invalidateSize();
+      if (lastBoundsRef.current) {
+        map.fitBounds(lastBoundsRef.current, { padding: [46, 46], maxZoom: 16 });
+      }
+    }, 320);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => map.invalidateSize());
+      resizeObserver.observe(container);
+    }
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (resizeObserver) resizeObserver.disconnect();
+      map.remove();
+      mapInstanceRef.current = null;
+      tileLayerRef.current = null;
+      overlayGroupRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2. Cambiar entre vista Calles y Satélite
+  useEffect(() => {
+    if (!tileLayerRef.current) return;
+    const url =
+      mapLayerType === 'hybrid'
+        ? 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=es'
+        : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es';
+    tileLayerRef.current.setUrl(url);
+  }, [mapLayerType]);
+
+  // 3. Dibujar marcadores y trazado vial real de la ruta
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const group = overlayGroupRef.current;
+    if (!map || !group) return;
+
+    const abortController = new AbortController();
+    group.clearLayers();
+
+    const boundsPoints: [number, number][] = [];
+    const originPos: [number, number] = [routeOrigin.lat, routeOrigin.lng];
+    boundsPoints.push(originPos);
+
+    L.marker(originPos, {
+      icon: routeOrigin.isLiveDriver ? createDriverMarkerIcon() : createWorkshopMarkerIcon(),
+      zIndexOffset: 600,
+    })
+      .bindPopup(
+        `<div style="font-size:12px; font-family:Montserrat,sans-serif;">
+          <strong style="color:#5D4037;">${escapeHtml(routeOrigin.label)}</strong><br/>
+          <span style="color:#795548;">${
+            routeOrigin.isLiveDriver ? 'Ubicación GPS en vivo' : 'Taller Delicias del Valle'
+          }</span>
+        </div>`
+      )
+      .addTo(group);
+
+    if (clientCoords) {
+      const destPos: [number, number] = [clientCoords.lat, clientCoords.lng];
+      boundsPoints.push(destPos);
+
+      L.marker(destPos, {
+        icon: createClientMarkerIcon(),
+        zIndexOffset: 500,
+      })
+        .bindPopup(
+          `<div style="font-size:12px; font-family:Montserrat,sans-serif;">
+            <strong style="color:#E91E63;">Tu Ubicación de Entrega</strong><br/>
+            <span style="color:#5D4037;">${escapeHtml(
+              direccionEntrega || 'Destino del pedido'
+            )}</span>
+          </div>`
+        )
+        .addTo(group);
+
+      const routeColor = routeOrigin.isLiveDriver ? '#E91E63' : '#7E5F3B';
+
+      // Polilínea inmediata mientras se carga la geometría real por calles
+      const fallbackLine = L.polyline([originPos, destPos], {
+        color: routeColor,
+        weight: 4,
+        opacity: 0.72,
+        dashArray: '8, 8',
+      }).addTo(group);
+
+      fetchRoadRouteGeometry([routeOrigin, clientCoords], abortController.signal).then((geo) => {
+        if (abortController.signal.aborted) return;
+        if (geo.distanceKm !== null && geo.durationMinutes !== null) {
+          onRoadMetrics({ km: geo.distanceKm, minutes: geo.durationMinutes });
+        }
+        if (geo.isRoadGeometry && geo.coordinates.length >= 2) {
+          group.removeLayer(fallbackLine);
+          // Halo suave blanco/crema debajo de la ruta para máximo contraste
+          L.polyline(geo.coordinates, {
+            color: '#ffffff',
+            weight: 9,
+            opacity: 0.85,
+            lineJoin: 'round',
+          }).addTo(group);
+          const roadLine = L.polyline(geo.coordinates, {
+            color: routeColor,
+            weight: 5,
+            opacity: 0.96,
+            lineJoin: 'round',
+          }).addTo(group);
+
+          const lineBounds = roadLine.getBounds();
+          lastBoundsRef.current = lineBounds;
+          map.fitBounds(lineBounds, { padding: [46, 46], maxZoom: 16 });
+        }
+      });
+    } else {
+      onRoadMetrics(null);
+    }
+
+    if (boundsPoints.length >= 2) {
+      const b = L.latLngBounds(boundsPoints);
+      lastBoundsRef.current = b;
+      map.fitBounds(b, { padding: [46, 46], maxZoom: 16 });
+    } else if (boundsPoints.length === 1) {
+      lastBoundsRef.current = null;
+      map.setView(boundsPoints[0], 15);
+    }
+
+    return () => {
+      abortController.abort();
+    };
+  }, [
+    routeOrigin.lat,
+    routeOrigin.lng,
+    routeOrigin.label,
+    routeOrigin.isLiveDriver,
+    clientCoords?.lat,
+    clientCoords?.lng,
+    direccionEntrega,
+    onRoadMetrics,
+  ]);
+
+  const handleRecenter = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.invalidateSize();
+    if (lastBoundsRef.current) {
+      map.fitBounds(lastBoundsRef.current, { padding: [46, 46], maxZoom: 16 });
+    } else {
+      map.setView([routeOrigin.lat, routeOrigin.lng], 15);
+    }
+  };
+
+  return (
+    <div className="relative rounded-2xl overflow-hidden border-2 border-trigo-300 shadow-warm bg-crema/50">
+      <div ref={mapContainerRef} className="w-full h-[330px] sm:h-[370px] z-0" />
+
+      {/* Controles flotantes (Satélite + Centrar Ruta) */}
+      <div className="absolute top-3 right-3 z-[400] flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={handleRecenter}
+          className="px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-crema text-chocolate-800 border border-trigo-300 shadow-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+          title="Centrar toda la ruta en pantalla"
+        >
+          <Crosshair className="w-3.5 h-3.5 text-frambuesa-600" />
+          <span className="hidden sm:inline">Centrar</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMapLayerType((prev) => (prev === 'roadmap' ? 'hybrid' : 'roadmap'))}
+          className="px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-crema text-chocolate-800 border border-trigo-300 shadow-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+          title="Cambiar entre mapa de calles y satélite"
+        >
+          <Layers className="w-3.5 h-3.5 text-frambuesa-600" />
+          <span>{mapLayerType === 'roadmap' ? 'Satélite' : 'Calles'}</span>
+        </button>
+      </div>
+
+      {/* Indicador de señal GPS fresca */}
+      <div className="absolute bottom-3 left-3 z-[400] bg-chocolate-900/90 text-crema backdrop-blur-md px-3 py-1.5 rounded-xl border border-trigo-500/40 text-[10px] font-bold flex items-center gap-2 shadow-lg">
+        <span
+          className={`w-2 h-2 rounded-full inline-block shrink-0 ${
+            routeOrigin.isLiveDriver
+              ? signalAgeInfo?.tone === 'stale'
+                ? 'bg-trigo-300'
+                : signalAgeInfo?.tone === 'warm'
+                ? 'bg-amber-400'
+                : 'bg-emerald-400 animate-ping'
+              : 'bg-amber-400'
+          }`}
+        />
+        <span>
+          {routeOrigin.isLiveDriver && signalAgeInfo
+            ? `GPS en vivo • ${signalAgeInfo.label}`
+            : 'Ruta desde el Taller • Esperando señal GPS'}
+        </span>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// PÁGINA PÚBLICA DE SEGUIMIENTO CON IDENTIDAD ARTESANAL DELICIAS DEL VALLE
+// ============================================================================
 export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = ({
   orderQuery,
   pedidoIdParam = null,
@@ -132,43 +403,26 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
   const [notFound, setNotFound] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
-  const [mapLayerType, setMapLayerType] = useState<'roadmap' | 'hybrid'>('roadmap');
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
-  // Ubicación del taller (configurable desde la app)
   const [workshopLocation, setWorkshopLocation] = useState<WorkshopLocation>(() =>
     getSavedWorkshopCoords()
   );
 
-  // Metadata de entrega (fotos de salida/entrega + estado de PIN)
   const [deliveryMeta, setDeliveryMeta] = useState<OrderDeliveryTrackingMeta | null>(null);
   const [isUpdatingPinPref, setIsUpdatingPinPref] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; title: string } | null>(null);
-
-  // Coordenadas del cliente geocodificadas automáticamente si el pedido solo tenía dirección escrita
   const [geocodedClientCoords, setGeocodedClientCoords] = useState<{ lat: number; lng: number } | null>(null);
-
-  // Coordenadas en tiempo real del repartidor
   const [driverCoords, setDriverCoords] = useState<DriverLiveLocation | null>(null);
-
-  // Distancia y duración real de la ruta vial (OSRM)
   const [roadMetrics, setRoadMetrics] = useState<{ km: number; minutes: number } | null>(null);
-
-  // Refs de Leaflet
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
-  const overlayGroupRef = useRef<L.LayerGroup | null>(null);
 
   const supabase = getSupabaseClient();
 
-  // Reloj ligero cada 5s para mantener fresco el contador "Actualizado hace X s" y la hora estimada
   useEffect(() => {
     const timer = window.setInterval(() => setNowTick(Date.now()), 5000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Cargar ubicación personalizada del taller
   useEffect(() => {
     let active = true;
     fetchWorkshopLocationFromSupabase().then((loc) => {
@@ -179,7 +433,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     };
   }, []);
 
-  // 1. Cargar pedido público (con pedido_items + ubicaciones_gps_meta), GPS persistido y fotos/PIN
   const loadPedido = useCallback(
     async (silent = false) => {
       if (!orderQuery && !pedidoIdParam) return;
@@ -195,15 +448,14 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       try {
         const found = await fetchPublicOrderForTracking(orderQuery, pedidoIdParam);
         if (found) {
-          setPedido(found);
-          setNotFound(false);
-          setLastUpdated(new Date());
-
           const [liveLoc, orderMeta] = await Promise.all([
             fetchDriverLiveTrackingFromSupabase(found.id, found.repartidor_nombre),
             fetchOrderDeliveryMetaFromSupabase(found.id),
           ]);
 
+          setPedido(found);
+          setNotFound(false);
+          setLastUpdated(new Date());
           if (liveLoc) setDriverCoords(liveLoc);
           if (orderMeta) setDeliveryMeta(orderMeta);
         } else {
@@ -227,7 +479,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     loadPedido(false);
   }, [loadPedido]);
 
-  // 2. Suscripción en Tiempo Real con Supabase WebSockets para cambios de estado de este pedido
+  // Suscripción Realtime a cambios de estado del pedido
   useEffect(() => {
     if (!pedido?.id || !supabase) return;
     const client = supabase;
@@ -251,7 +503,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
               const nextEstado = updated.estado || prev.estado;
               if (prevEstado !== nextEstado && nextEstado === 'entregado') {
                 try {
-                  confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } });
+                  confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
                 } catch (_) {}
               }
               return {
@@ -283,14 +535,13 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     };
   }, [pedido?.id, supabase]);
 
-  // 3. Suscripción al Canal Broadcast GPS en Tiempo Real + refresco periódico desde Supabase
+  // Suscripción al Canal Broadcast GPS + refresco cada 10 segundos
   useEffect(() => {
     if (!pedido?.id || !supabase) return;
     const client = supabase;
     const pedidoId = pedido.id;
     const driverAssigned = pedido.repartidor_nombre;
 
-    // Respaldo inmediato de caché local
     try {
       const cached = localStorage.getItem('delicias_driver_live_coords');
       if (cached) {
@@ -352,7 +603,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       })
       .subscribe();
 
-    // Refresco periódico cada 12 segundos (GPS + fotos/PIN) por si el navegador móvil pausa WebSockets
     const pollInterval = window.setInterval(async () => {
       if (document.hidden) return;
       const [latest, latestMeta] = await Promise.all([
@@ -366,7 +616,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       if (latestMeta) {
         setDeliveryMeta(latestMeta);
       }
-    }, 12000);
+    }, 10000);
 
     return () => {
       window.clearInterval(pollInterval);
@@ -374,13 +624,11 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     };
   }, [pedido?.id, pedido?.repartidor_nombre, supabase]);
 
-  // Coordenadas directas del cliente (desde lat/lng o maps_url)
   const directClientCoords = useMemo(() => {
     if (!pedido) return null;
     return extractCoordsFromPedido(pedido);
   }, [pedido]);
 
-  // Si el pedido solo tiene dirección escrita sin pin GPS, intentar geocodificar con Photon/OSM
   useEffect(() => {
     if (!pedido || directClientCoords) {
       setGeocodedClientCoords(null);
@@ -415,7 +663,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
   const clientCoords = directClientCoords || geocodedClientCoords;
 
-  // Etapa numérica del stepper (1 a 4)
   const currentStep = useMemo(() => {
     if (!pedido) return 1;
     const st = (pedido.estado || '').toLowerCase().trim();
@@ -441,7 +688,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
         Boolean(pedido.direccion_entrega && pedido.direccion_entrega.trim().length > 3))
   );
 
-  // Punto de origen de la ruta: si hay GPS del repartidor en vivo, partir desde el repartidor; si no, desde el Taller
   const routeOrigin = useMemo(() => {
     if (driverCoords) {
       return {
@@ -459,7 +705,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     };
   }, [driverCoords, pedido?.repartidor_nombre, workshopLocation]);
 
-  // Distancia y tiempo estimado (prioriza OSRM real, con fallback Haversine)
   const liveDistanceInfo = useMemo(() => {
     if (roadMetrics) return roadMetrics;
     if (!clientCoords) return null;
@@ -474,7 +719,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     return { km: roadDist, minutes: mins };
   }, [clientCoords, routeOrigin.lat, routeOrigin.lng, roadMetrics]);
 
-  // Alerta de cercanía (<= 0.5 km o <= 5 min con GPS activo, o alerta manual reciente < 15 min)
   const isDriverNearby = Boolean(
     !isEntregado &&
       ((routeOrigin.isLiveDriver &&
@@ -494,7 +738,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     return formatSignalAge(driverCoords.timestamp, nowTick);
   }, [driverCoords?.timestamp, nowTick]);
 
-  // Enlace externo a Google Maps con la ruta trazada origen -> destino
   const externalRouteUrl = useMemo(() => {
     const originStr = `${routeOrigin.lat},${routeOrigin.lng}`;
     if (clientCoords) {
@@ -509,150 +752,9 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     return '';
   }, [routeOrigin.lat, routeOrigin.lng, clientCoords, pedido?.maps_url, pedido?.direccion_entrega]);
 
-  const showRouteMap = Boolean(pedido && !isEntregado && currentStep !== -1 && isDeliveryOrder);
-
-  // 4. Inicializar mapa Leaflet cuando la sección del mapa está visible
-  useEffect(() => {
-    if (!showRouteMap || !mapContainerRef.current) return;
-    if (mapInstanceRef.current) return;
-
-    const initialCenter: [number, number] = driverCoords
-      ? [driverCoords.lat, driverCoords.lng]
-      : clientCoords
-      ? [clientCoords.lat, clientCoords.lng]
-      : [workshopLocation.lat, workshopLocation.lng];
-
-    const map = L.map(mapContainerRef.current, {
-      center: initialCenter,
-      zoom: 14,
-      zoomControl: true,
-      attributionControl: false,
-    });
-
-    const tileLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es', {
-      maxZoom: 20,
-    }).addTo(map);
-
-    let switchedToBackup = false;
-    tileLayer.on('tileerror', () => {
-      if (!switchedToBackup) {
-        switchedToBackup = true;
-        tileLayer.setUrl('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
-      }
-    });
-
-    const group = L.layerGroup().addTo(map);
-
-    mapInstanceRef.current = map;
-    tileLayerRef.current = tileLayer;
-    overlayGroupRef.current = group;
-
-    const timer = window.setTimeout(() => map.invalidateSize(), 200);
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
-      resizeObserver = new ResizeObserver(() => map.invalidateSize());
-      resizeObserver.observe(mapContainerRef.current);
-    }
-
-    return () => {
-      window.clearTimeout(timer);
-      if (resizeObserver) resizeObserver.disconnect();
-      map.remove();
-      mapInstanceRef.current = null;
-      tileLayerRef.current = null;
-      overlayGroupRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showRouteMap]);
-
-  // Cambiar capa Calles / Satélite
-  useEffect(() => {
-    if (!tileLayerRef.current) return;
-    const url =
-      mapLayerType === 'hybrid'
-        ? 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=es'
-        : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es';
-    tileLayerRef.current.setUrl(url);
-  }, [mapLayerType]);
-
-  // 5. Renderizar pines y trazado de ruta real en Leaflet
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    const group = overlayGroupRef.current;
-    if (!showRouteMap || !map || !group) return;
-
-    const abortController = new AbortController();
-    group.clearLayers();
-
-    const boundsPoints: [number, number][] = [];
-
-    const originPos: [number, number] = [routeOrigin.lat, routeOrigin.lng];
-    boundsPoints.push(originPos);
-    L.marker(originPos, {
-      icon: routeOrigin.isLiveDriver ? createDriverMarkerIcon() : createWorkshopMarkerIcon(),
-      zIndexOffset: 600,
-    })
-      .bindPopup(
-        `<div style="font-size:12px;"><strong>${escapeHtml(
-          routeOrigin.label
-        )}</strong><br/>${
-          routeOrigin.isLiveDriver ? 'Ubicación GPS en vivo' : 'Punto de salida del pedido'
-        }</div>`
-      )
-      .addTo(group);
-
-    if (clientCoords) {
-      const destPos: [number, number] = [clientCoords.lat, clientCoords.lng];
-      boundsPoints.push(destPos);
-
-      L.marker(destPos, {
-        icon: createClientMarkerIcon(),
-        zIndexOffset: 500,
-      })
-        .bindPopup(
-          `<div style="font-size:12px;"><strong>Tu Ubicación de Entrega</strong><br/>${escapeHtml(
-            pedido?.direccion_entrega || 'Destino del pedido'
-          )}</div>`
-        )
-        .addTo(group);
-
-      const routeColor = routeOrigin.isLiveDriver ? '#0284c7' : '#E91E63';
-      const fallbackLine = L.polyline([originPos, destPos], {
-        color: routeColor,
-        weight: 4,
-        opacity: 0.7,
-        dashArray: '8, 8',
-      }).addTo(group);
-
-      fetchRoadRouteGeometry([routeOrigin, clientCoords], abortController.signal).then((geo) => {
-        if (abortController.signal.aborted) return;
-        if (geo.distanceKm !== null && geo.durationMinutes !== null) {
-          setRoadMetrics({ km: geo.distanceKm, minutes: geo.durationMinutes });
-        }
-        if (geo.isRoadGeometry && geo.coordinates.length >= 2) {
-          group.removeLayer(fallbackLine);
-          L.polyline(geo.coordinates, {
-            color: routeColor,
-            weight: 5,
-            opacity: 0.92,
-            lineJoin: 'round',
-          }).addTo(group);
-        }
-      });
-    } else {
-      setRoadMetrics(null);
-    }
-
-    if (boundsPoints.length >= 2) {
-      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [42, 42], maxZoom: 16 });
-    } else if (boundsPoints.length === 1) {
-      map.setView(boundsPoints[0], 15);
-    }
-
-    return () => {
-      abortController.abort();
-    };
-  }, [showRouteMap, routeOrigin, clientCoords, pedido?.direccion_entrega]);
+  const handleRoadMetrics = useCallback((m: { km: number; minutes: number } | null) => {
+    setRoadMetrics(m);
+  }, []);
 
   const handleCopyLink = () => {
     const url = window.location.href;
@@ -663,44 +765,65 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center p-4">
-        <div className="w-12 h-12 rounded-2xl bg-frambuesa-500/20 text-frambuesa-600 flex items-center justify-center animate-bounce mb-3 shadow-warm">
-          <Cake className="w-6 h-6" />
+      <div className="min-h-screen bg-gradient-to-b from-crema via-canvas to-trigo-50 flex flex-col items-center justify-center p-6">
+        <div className="relative mb-4">
+          <div className="w-20 h-20 rounded-full p-1 bg-gradient-to-br from-frambuesa-500 via-trigo-500 to-chocolate-700 shadow-warm-lg animate-pulse">
+            <img
+              src={logoDelicias}
+              alt="Delicias del Valle"
+              className="w-full h-full rounded-full object-cover border-2 border-white"
+            />
+          </div>
         </div>
-        <p className="text-sm font-bold text-chocolate-900">Consultando tu pedido en vivo...</p>
-        <p className="text-xs text-chocolate-500 mt-1">Delicias del Valle • Repostería Fina</p>
+        <h2 className="font-serif text-xl font-black text-chocolate-900">Delicias del Valle</h2>
+        <p className="font-artisan text-lg text-frambuesa-600 -mt-0.5">Pastelería & Panadería Artesanal</p>
+        <p className="text-xs text-chocolate-600 font-semibold mt-3 flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-frambuesa-500 animate-ping" />
+          <span>Cargando tu seguimiento en vivo...</span>
+        </p>
       </div>
     );
   }
 
   if (notFound || !pedido) {
     return (
-      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-16 h-16 rounded-full bg-red-100 text-red-500 flex items-center justify-center mb-4 shadow-sm">
-          <AlertCircle className="w-8 h-8" />
-        </div>
-        <h2 className="text-lg font-black text-chocolate-900 mb-1">Pedido no encontrado</h2>
-        <p className="text-xs text-chocolate-600 max-w-sm mb-5">
-          No pudimos localizar una orden con el código "{orderQuery}". Verifica el enlace que te enviamos por WhatsApp o comunícate con el taller.
-        </p>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => loadPedido(false)}
-            className="px-4 py-2 bg-frambuesa-600 hover:bg-frambuesa-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Reintentar</span>
-          </button>
-          {onBackToApp && (
+      <div className="min-h-screen bg-gradient-to-b from-crema via-canvas to-trigo-50 flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-sm w-full bg-white p-7 rounded-3xl border border-trigo-200 shadow-warm-lg space-y-4">
+          <div className="w-16 h-16 mx-auto rounded-full p-1 bg-gradient-to-br from-frambuesa-500 to-trigo-500">
+            <img
+              src={logoDelicias}
+              alt="Delicias del Valle"
+              className="w-full h-full rounded-full object-cover border-2 border-white"
+            />
+          </div>
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-50 text-frambuesa-600 flex items-center justify-center border border-rose-200">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="font-serif text-xl font-black text-chocolate-900">Pedido no encontrado</h2>
+            <p className="text-xs text-chocolate-600 mt-1.5 leading-relaxed">
+              No pudimos localizar una orden con el código <b>"{orderQuery}"</b>. Verifica el enlace enviado por WhatsApp o escríbenos al taller.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 pt-2">
             <button
               type="button"
-              onClick={onBackToApp}
-              className="px-4 py-2 bg-chocolate-700 text-white rounded-xl text-xs font-bold"
+              onClick={() => loadPedido(false)}
+              className="px-4 py-2.5 bg-frambuesa-600 hover:bg-frambuesa-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-warm cursor-pointer"
             >
-              Volver al Inicio
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reintentar</span>
             </button>
-          )}
+            {onBackToApp && (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="px-4 py-2.5 bg-chocolate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Volver al Inicio
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -709,6 +832,8 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
   const saldoPendiente = Number(pedido.saldo_pendiente) || 0;
   const safeItems = Array.isArray(pedido.items) ? pedido.items : [];
   const deliveryPin = deliveryMeta?.pinEntrega || generateOrderDeliveryPin(pedido.id, pedido.numero_factura);
+  const firstName = (pedido.cliente_nombre || 'Cliente').trim().split(/\s+/)[0];
+  const showRouteMap = Boolean(!isEntregado && currentStep !== -1 && isDeliveryOrder);
 
   // Seguridad: si el enlace se abre desde un dispositivo con sesión activa de rol 'delivery', ocultar el PIN
   let isDeliveryStaffViewer = false;
@@ -749,195 +874,242 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     }
   };
 
+  const progressWidthPct =
+    currentStep <= 1 ? '12%' : currentStep === 2 ? '42%' : currentStep === 3 ? '74%' : '100%';
+
   return (
-    <div className="min-h-screen bg-canvas text-chocolate-900 py-6 px-4 sm:px-6">
-      <div className="max-w-2xl mx-auto space-y-4">
-        {/* Encabezado de Marca */}
-        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-trigo-200 shadow-warm flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-frambuesa-500 to-frambuesa-600 text-white flex items-center justify-center shadow-warm shrink-0">
-              <Cake className="w-6 h-6" />
+    <div className="min-h-screen bg-gradient-to-b from-crema/90 via-canvas to-trigo-50 text-chocolate-900 pb-10">
+      {/* HERO HEADER CON IDENTIDAD VISUAL DELICIAS DEL VALLE */}
+      <div className="bg-gradient-to-br from-chocolate-900 via-chocolate-800 to-chocolate-700 text-crema relative overflow-hidden shadow-warm-xl">
+        {/* Acentos suaves decorativos */}
+        <div className="pointer-events-none absolute -top-20 -right-16 w-64 h-64 rounded-full bg-frambuesa-500/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-24 -left-12 w-64 h-64 rounded-full bg-trigo-500/20 blur-3xl" />
+
+        <div className="max-w-2xl mx-auto px-4 sm:px-6 pt-6 pb-8 relative z-10 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full p-0.5 bg-gradient-to-br from-trigo-300 via-frambuesa-400 to-trigo-500 shadow-lg shrink-0">
+                <img
+                  src={logoDelicias}
+                  alt="Delicias del Valle"
+                  className="w-full h-full rounded-full object-cover border-2 border-chocolate-900"
+                />
+              </div>
+              <div>
+                <h1 className="font-serif text-xl sm:text-2xl font-black tracking-tight text-white leading-none">
+                  Delicias del Valle
+                </h1>
+                <p className="font-artisan text-lg sm:text-xl text-trigo-200 leading-tight mt-0.5">
+                  Pastelería &amp; Panadería Artesanal
+                </p>
+              </div>
             </div>
-            <div>
-              <span className="text-[10px] uppercase font-black text-frambuesa-600 tracking-wider block">
-                Seguimiento en Tiempo Real
-              </span>
-              <h1 className="text-base sm:text-lg font-black text-chocolate-900">
-                Delicias del Valle
-              </h1>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="p-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-crema border border-white/15 transition cursor-pointer backdrop-blur-xs"
+                title="Compartir enlace de seguimiento"
+              >
+                {copiedLink ? <Check className="w-4 h-4 text-emerald-300" /> : <Share2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => loadPedido(true)}
+                disabled={isRefreshing}
+                className="p-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-crema border border-white/15 transition cursor-pointer disabled:opacity-50 backdrop-blur-xs"
+                title="Actualizar seguimiento en vivo"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="text-right">
-              <span className="text-xs font-mono font-black text-chocolate-900 block">
+          {/* Saludo personalizado y folio del pedido */}
+          <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="text-[10px] uppercase tracking-[0.18em] font-bold text-trigo-200 flex items-center gap-1.5">
+                <Sparkles className="w-3 h-3 text-frambuesa-300" />
+                <span>Seguimiento de tu Pedido</span>
+              </span>
+              <p className="font-serif text-base sm:text-lg font-bold text-white mt-0.5">
+                ¡Hola, {firstName}!{' '}
+                <span className="font-sans text-xs font-medium text-crema/90">
+                  {isEntregado
+                    ? 'Gracias por disfrutar nuestras delicias.'
+                    : isEnCamino
+                    ? 'Tu pedido va en camino hacia ti.'
+                    : 'Estamos cuidando cada detalle de tu orden.'}
+                </span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1 rounded-full bg-crema text-chocolate-900 font-mono text-xs font-black shadow-xs">
                 {pedido.numero_factura}
               </span>
-              <span className="text-[10px] text-emerald-600 font-bold flex items-center justify-end gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 text-[10px] font-extrabold flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 <span>En vivo</span>
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => loadPedido(true)}
-              disabled={isRefreshing}
-              className="p-2 rounded-xl bg-crema hover:bg-amber-100 text-chocolate-700 border border-trigo-200 transition cursor-pointer disabled:opacity-50"
-              title="Actualizar estado y ubicación"
-            >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-            </button>
           </div>
         </div>
+      </div>
 
+      {/* CONTENIDO PRINCIPAL */}
+      <div className="max-w-2xl mx-auto px-4 sm:px-6 -mt-4 relative z-20 space-y-4">
         {/* BANNER DE ALERTA DE CERCANÍA (< 5 min o < 500 m) */}
         {isDriverNearby && (
-          <div className="bg-gradient-to-r from-sky-600 to-emerald-600 text-white p-4 rounded-3xl shadow-lg border border-sky-400/50 flex items-center justify-between gap-3 animate-fade-in">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 animate-bounce">
-                <Bell className="w-6 h-6 text-white" />
-              </div>
-              <div>
-                <p className="text-sm font-black tracking-tight">
-                  ¡Tu repartidor está muy cerca!
-                </p>
-                <p className="text-xs text-sky-50 font-medium mt-0.5">
-                  {liveDistanceInfo && etaClockString
-                    ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString})${
-                        !isDeliveryStaffViewer && !isPinDisabledByClient ? ` • Ten tu PIN ${deliveryPin} a mano.` : ''
-                      }`
-                    : `Prepárate para recibir tu pedido en los próximos minutos${
-                        !isDeliveryStaffViewer && !isPinDisabledByClient ? ` • PIN: ${deliveryPin}` : ''
-                      }`}
-                </p>
-              </div>
+          <div className="bg-gradient-to-r from-frambuesa-600 via-frambuesa-500 to-rose-500 text-white p-4 rounded-3xl shadow-frambuesa-glow border border-frambuesa-300/60 flex items-center gap-3.5 animate-fade-in">
+            <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 animate-bounce">
+              <Bell className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <p className="font-serif text-base font-black tracking-tight">
+                ¡Tu repartidor está muy cerca!
+              </p>
+              <p className="text-xs text-rose-50 font-medium mt-0.5">
+                {liveDistanceInfo && etaClockString
+                  ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString})${
+                      !isDeliveryStaffViewer && !isPinDisabledByClient
+                        ? ` • Ten tu PIN ${deliveryPin} a mano.`
+                        : ''
+                    }`
+                  : `Prepárate para recibir tu pedido artesanal en los próximos minutos${
+                      !isDeliveryStaffViewer && !isPinDisabledByClient ? ` • PIN: ${deliveryPin}` : ''
+                    }`}
+              </p>
             </div>
           </div>
         )}
 
-        {/* Stepper Visual de Estado del Pedido */}
+        {/* TARJETA DE PROGRESO ARTESANAL */}
         <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-5">
-          <div className="flex items-center justify-between border-b border-trigo-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-trigo-100 pb-3.5">
             <div>
-              <h2 className="text-xs font-black uppercase text-chocolate-800 tracking-wider">
-                Estado de tu Pedido
-              </h2>
-              <p className="text-sm font-bold text-frambuesa-600 mt-0.5">
+              <span className="text-[10px] font-black uppercase tracking-[0.16em] text-trigo-700 block">
+                Estado Actual
+              </span>
+              <h2 className="font-serif text-base sm:text-lg font-black text-chocolate-900 mt-0.5">
                 {currentStep === -1
                   ? '❌ Este pedido fue cancelado'
                   : isEntregado
-                  ? '🎉 ¡Tu pedido ha sido entregado!'
+                  ? '🎉 ¡Tu pedido fue entregado con amor!'
                   : isEnCamino
-                  ? '🛵 ¡Tu pedido va en camino a tu dirección!'
+                  ? '🛵 ¡Tu pedido va en camino!'
                   : currentStep === 2
-                  ? '🍰 En taller: Horneando y decorando con amor'
+                  ? '🍰 En taller: Horneando y decorando'
                   : '📋 Pedido confirmado en taller'}
-              </p>
+              </h2>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyLink}
-              className="p-2 rounded-xl bg-crema hover:bg-amber-100 text-chocolate-700 text-xs font-bold flex items-center gap-1.5 transition"
-              title="Copiar enlace de seguimiento"
-            >
-              {copiedLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
-              <span className="hidden sm:inline">{copiedLink ? '¡Copiado!' : 'Compartir'}</span>
-            </button>
+            {!isEntregado && liveDistanceInfo && (
+              <div className="px-3 py-1.5 rounded-2xl bg-crema border border-trigo-300 text-right">
+                <span className="text-[10px] uppercase font-extrabold text-trigo-800 block leading-none">
+                  {routeOrigin.isLiveDriver ? 'Llegada aprox.' : 'Trayecto est.'}
+                </span>
+                <span className="font-mono text-xs sm:text-sm font-black text-frambuesa-600">
+                  {routeOrigin.isLiveDriver && etaClockString
+                    ? `${etaClockString} (~${liveDistanceInfo.minutes} min)`
+                    : `~${liveDistanceInfo.minutes} min (${liveDistanceInfo.km} km)`}
+                </span>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-4 gap-2 text-center">
-            <div className="space-y-1.5">
+          {/* Línea de Progreso Continua con 4 Hitos */}
+          <div className="relative pt-1">
+            <div className="absolute top-5 left-[12%] right-[12%] h-1.5 bg-trigo-100 rounded-full overflow-hidden">
               <div
-                className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center font-bold text-xs transition-all ${
-                  currentStep >= 1
-                    ? 'bg-emerald-500 text-white shadow-xs'
-                    : 'bg-trigo-100 text-gray-400'
-                }`}
-              >
-                ✓
-              </div>
-              <span className="text-[10px] font-bold block text-chocolate-700">Confirmado</span>
+                className="h-full bg-gradient-to-r from-trigo-500 via-frambuesa-500 to-emerald-500 rounded-full transition-all duration-700"
+                style={{ width: currentStep === -1 ? '0%' : progressWidthPct }}
+              />
             </div>
 
-            <div className="space-y-1.5">
-              <div
-                className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center font-bold text-xs transition-all ${
-                  currentStep >= 2
-                    ? 'bg-amber-500 text-white shadow-xs ring-4 ring-amber-100'
-                    : 'bg-trigo-100 text-gray-400'
-                } ${currentStep === 2 ? 'animate-pulse' : ''}`}
-              >
-                <Flame className="w-4 h-4" />
-              </div>
-              <span className="text-[10px] font-bold block text-chocolate-700">En Taller</span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div
-                className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center font-bold text-xs transition-all ${
-                  currentStep >= 3
-                    ? 'bg-sky-500 text-white shadow-xs ring-4 ring-sky-100'
-                    : 'bg-trigo-100 text-gray-400'
-                } ${currentStep === 3 ? 'animate-pulse' : ''}`}
-              >
-                <Truck className="w-4 h-4" />
-              </div>
-              <span className="text-[10px] font-bold block text-chocolate-700">En Camino</span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div
-                className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center font-bold text-xs transition-all ${
-                  currentStep >= 4
-                    ? 'bg-emerald-600 text-white shadow-xs ring-4 ring-emerald-100'
-                    : 'bg-trigo-100 text-gray-400'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-              </div>
-              <span className="text-[10px] font-bold block text-chocolate-700">Entregado</span>
+            <div className="grid grid-cols-4 gap-2 text-center relative z-10">
+              {[
+                { step: 1, label: 'Confirmado', icon: <Check className="w-4 h-4" /> },
+                { step: 2, label: 'En Taller', icon: <Flame className="w-4 h-4" /> },
+                { step: 3, label: 'En Camino', icon: <Truck className="w-4 h-4" /> },
+                { step: 4, label: 'Entregado', icon: <CheckCircle2 className="w-4 h-4" /> },
+              ].map((item) => {
+                const isDone = currentStep > item.step || (item.step === 4 && currentStep === 4);
+                const isActive = currentStep === item.step && item.step < 4;
+                return (
+                  <div key={item.step} className="space-y-1.5">
+                    <div
+                      className={`w-10 h-10 mx-auto rounded-full flex items-center justify-center font-bold text-xs transition-all border-2 ${
+                        isDone
+                          ? 'bg-emerald-600 text-white border-emerald-200 shadow-sm'
+                          : isActive
+                          ? 'bg-frambuesa-500 text-white border-frambuesa-200 shadow-frambuesa-glow scale-105'
+                          : 'bg-white text-trigo-400 border-trigo-200'
+                      }`}
+                    >
+                      {item.icon}
+                    </div>
+                    <span
+                      className={`text-[10px] sm:text-[11px] font-bold block ${
+                        isActive
+                          ? 'text-frambuesa-700'
+                          : isDone
+                          ? 'text-chocolate-800'
+                          : 'text-trigo-600'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
 
-        {/* Mapa Interactivo de Ruta de Entrega con ETA exacta e indicador de señal fresca */}
+        {/* MAPA INTERACTIVO DE RUTA EN VIVO (SIEMPRE VISIBLE PARA DELIVERY ACTIVO) */}
         {showRouteMap && (
-          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3">
+          <div className="bg-white p-4 sm:p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3.5">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold shrink-0 ${
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${
                     routeOrigin.isLiveDriver
-                      ? 'bg-sky-50 text-sky-600'
-                      : 'bg-frambuesa-50 text-frambuesa-600'
+                      ? 'bg-frambuesa-50 text-frambuesa-600 border-frambuesa-200'
+                      : 'bg-crema text-chocolate-700 border-trigo-300'
                   }`}
                 >
                   {routeOrigin.isLiveDriver ? (
-                    <Navigation className="w-4 h-4" />
+                    <Navigation className="w-5 h-5" />
                   ) : (
-                    <Store className="w-4 h-4" />
+                    <Store className="w-5 h-5" />
                   )}
                 </div>
                 <div>
-                  <h3 className="text-xs font-black uppercase text-chocolate-900 tracking-wider">
+                  <h3 className="font-serif text-sm sm:text-base font-black text-chocolate-900 leading-tight">
                     {routeOrigin.isLiveDriver
-                      ? 'Ruta en Vivo del Repartidor'
-                      : 'Ruta Estimada de Entrega'}
+                      ? 'Ruta en Vivo de tu Repartidor'
+                      : 'Mapa de Ruta de Entrega'}
                   </h3>
                   {liveDistanceInfo ? (
-                    <p className="text-xs text-sky-700 font-bold">
-                      {routeOrigin.isLiveDriver
-                        ? `A ~${liveDistanceInfo.minutes} min (${liveDistanceInfo.km} km)${
-                            etaClockString ? ` • Llega aprox. ${etaClockString}` : ''
-                          }`
-                        : `Trayecto desde el taller: ~${liveDistanceInfo.minutes} min (${liveDistanceInfo.km} km)`}
+                    <p className="text-xs text-chocolate-600 font-semibold mt-0.5">
+                      {routeOrigin.isLiveDriver ? (
+                        <>
+                          A <b className="text-frambuesa-600">{liveDistanceInfo.km} km</b> (~{liveDistanceInfo.minutes} min)
+                          {etaClockString ? ` • Llega aprox. ${etaClockString}` : ''}
+                        </>
+                      ) : (
+                        <>
+                          Desde el taller: <b className="text-chocolate-900">{liveDistanceInfo.km} km</b> (~{liveDistanceInfo.minutes} min)
+                        </>
+                      )}
                     </p>
                   ) : (
-                    <p className="text-[11px] text-gray-500">
+                    <p className="text-[11px] text-chocolate-500 mt-0.5">
                       {routeOrigin.isLiveDriver
-                        ? 'Repartidor transmitiendo ubicación en vivo'
-                        : 'Esperando señal GPS del repartidor al iniciar el recorrido'}
+                        ? 'Ubicación GPS activa en tiempo real'
+                        : 'Esperando inicio del recorrido desde el taller'}
                     </p>
                   )}
                 </div>
@@ -946,55 +1118,30 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
               {driverCoords?.speedKmh !== null &&
                 driverCoords?.speedKmh !== undefined &&
                 driverCoords.speedKmh > 0 && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold shrink-0">
+                  <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-crema text-chocolate-800 border border-trigo-300 font-black shrink-0">
                     {driverCoords.speedKmh} km/h
                   </span>
                 )}
             </div>
 
-            {/* Mapa Interactivo Leaflet */}
-            <div className="relative rounded-2xl overflow-hidden border border-trigo-300 shadow-xs">
-              <div ref={mapContainerRef} className="w-full h-[300px] z-0" />
+            {/* Componente dedicado del mapa Leaflet (siempre monta limpio en DOM) */}
+            <LiveTrackingRouteMap
+              routeOrigin={routeOrigin}
+              clientCoords={clientCoords}
+              direccionEntrega={pedido.direccion_entrega}
+              signalAgeInfo={signalAgeInfo}
+              onRoadMetrics={handleRoadMetrics}
+            />
 
-              <button
-                type="button"
-                onClick={() => setMapLayerType((prev) => (prev === 'roadmap' ? 'hybrid' : 'roadmap'))}
-                className="absolute top-2.5 right-2.5 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-white text-chocolate-800 border border-trigo-300 shadow-md text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                title="Cambiar vista de mapa"
-              >
-                <Layers className="w-3.5 h-3.5 text-frambuesa-600" />
-                <span>{mapLayerType === 'roadmap' ? 'Satélite' : 'Calles'}</span>
-              </button>
-
-              {/* Indicador de Señal Fresca */}
-              <div className="absolute bottom-2.5 left-2.5 z-[400] bg-white/95 backdrop-blur-md px-2.5 py-1 rounded-lg border border-trigo-200 text-[10px] text-chocolate-800 font-bold flex items-center gap-1.5 shadow-sm">
-                <span
-                  className={`w-2 h-2 rounded-full inline-block ${
-                    routeOrigin.isLiveDriver
-                      ? signalAgeInfo?.tone === 'stale'
-                        ? 'bg-slate-400'
-                        : signalAgeInfo?.tone === 'warm'
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500 animate-ping'
-                      : 'bg-amber-500'
-                  }`}
-                ></span>
-                <span>
-                  {routeOrigin.isLiveDriver && signalAgeInfo
-                    ? `GPS activo • ${signalAgeInfo.label}`
-                    : 'Esperando inicio de GPS del repartidor'}
+            {/* Pie del Mapa: Leyenda + Botón Google Maps */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+              <div className="flex items-center gap-3 text-chocolate-700 font-bold">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-crema border border-trigo-200">
+                  {routeOrigin.isLiveDriver ? '🛵 Repartidor' : '🏬 Taller'}
                 </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-              <div className="flex items-center gap-3 text-chocolate-700 font-semibold">
-                <span>{routeOrigin.isLiveDriver ? '🛵 Repartidor' : '🏬 Taller'}</span>
-                {clientCoords && <span>🏠 Tu entrega</span>}
-                {etaClockString && routeOrigin.isLiveDriver && (
-                  <span className="inline-flex items-center gap-1 text-sky-700 font-bold">
-                    <Clock className="w-3 h-3" />
-                    {etaClockString}
+                {clientCoords && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-frambuesa-50 text-frambuesa-800 border border-frambuesa-200">
+                    🏠 Tu entrega
                   </span>
                 )}
               </div>
@@ -1004,7 +1151,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                   href={externalRouteUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-xl bg-crema hover:bg-amber-100 text-chocolate-800 border border-trigo-300 font-bold flex items-center gap-1.5 transition"
+                  className="px-3.5 py-2 rounded-xl bg-chocolate-800 hover:bg-chocolate-900 text-crema font-bold flex items-center gap-1.5 shadow-warm transition"
                 >
                   <span>Ver ruta en Google Maps</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1014,57 +1161,57 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         )}
 
-        {/* PIN DE ENTREGA SEGURA (4 dígitos, activable/desactivable por el cliente) */}
+        {/* PIN DE ENTREGA SEGURA (Estética Sello Dorado Artesanal + Control Cliente) */}
         {isDeliveryOrder && currentStep !== -1 && (
           <div
-            className={`p-4 sm:p-5 rounded-3xl border shadow-warm space-y-3 ${
+            className={`p-5 rounded-3xl border-2 shadow-warm space-y-3.5 ${
               deliveryMeta?.pinVerificado
-                ? 'bg-emerald-50 border-emerald-300'
+                ? 'bg-emerald-50/90 border-emerald-300'
                 : isPinDisabledByClient
-                ? 'bg-stone-50 border-stone-300'
-                : 'bg-white border-trigo-200'
+                ? 'bg-trigo-50 border-trigo-300'
+                : 'bg-gradient-to-br from-crema via-white to-frambuesa-50/50 border-trigo-300'
             }`}
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div
-                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
                     deliveryMeta?.pinVerificado
                       ? 'bg-emerald-600 text-white'
                       : isPinDisabledByClient
-                      ? 'bg-stone-200 text-stone-600'
-                      : 'bg-frambuesa-50 text-frambuesa-600 border border-frambuesa-200'
+                      ? 'bg-trigo-200 text-chocolate-700'
+                      : 'bg-gradient-to-br from-frambuesa-500 to-frambuesa-600 text-white'
                   }`}
                 >
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-xs font-black uppercase tracking-wider text-chocolate-900">
+                  <h3 className="font-serif text-sm sm:text-base font-black text-chocolate-900">
                     {deliveryMeta?.pinVerificado
                       ? 'Entrega Verificada con PIN Seguro'
                       : isPinDisabledByClient
                       ? 'PIN de Entrega Desactivado'
                       : 'Tu PIN de Entrega Segura'}
                   </h3>
-                  <p className="text-[11px] text-chocolate-600 mt-0.5">
+                  <p className="text-[11px] text-chocolate-600 mt-0.5 leading-snug">
                     {deliveryMeta?.pinVerificado
-                      ? 'Tu código fue confirmado al momento de recibir el pedido.'
+                      ? 'Tu código fue validado exitosamente al entregar tu pedido.'
                       : isPinDisabledByClient
-                      ? 'Autorizaste entregar tu pedido sin código PIN (el repartidor igual tomará foto de entrega).'
-                      : 'Entrega este código obligatorio a tu repartidor al recibir tu pedido para confirmar la entrega.'}
+                      ? 'Autorizaste recibir sin PIN (el repartidor igual tomará foto de respaldo).'
+                      : 'Dicta este código de 4 dígitos al repartidor únicamente cuando tengas tu pedido en mano.'}
                   </p>
                 </div>
               </div>
 
               {!isPinDisabledByClient && (
-                <div className="flex items-center gap-1.5 self-end sm:self-center">
+                <div className="flex items-center gap-2 self-end sm:self-center">
                   {isDeliveryStaffViewer ? (
                     <div className="flex flex-col items-end gap-1">
                       <div className="flex items-center gap-1.5">
                         {['•', '•', '•', '•'].map((dot, i) => (
                           <span
                             key={i}
-                            className="w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border bg-stone-100 text-stone-400 border-stone-300"
+                            className="w-10 h-11 rounded-2xl font-mono text-xl font-black flex items-center justify-center border-2 bg-stone-100 text-stone-400 border-stone-300"
                           >
                             {dot}
                           </span>
@@ -1078,10 +1225,10 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                     deliveryPin.split('').map((digit, i) => (
                       <span
                         key={i}
-                        className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
+                        className={`w-10 h-11 rounded-2xl font-mono text-xl font-black flex items-center justify-center border-2 shadow-sm ${
                           deliveryMeta?.pinVerificado
                             ? 'bg-emerald-600 text-white border-emerald-700'
-                            : 'bg-crema text-chocolate-900 border-trigo-300'
+                            : 'bg-white text-chocolate-900 border-trigo-400'
                         }`}
                       >
                         {digit}
@@ -1092,22 +1239,22 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
               )}
             </div>
 
-            {/* Interruptor exclusivo del cliente para activar o desactivar el PIN */}
+            {/* Interruptor exclusivo del cliente */}
             {!isEntregado && !deliveryMeta?.pinVerificado && !isDeliveryStaffViewer && (
-              <div className="pt-2.5 border-t border-trigo-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="pt-3 border-t border-trigo-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="text-chocolate-600 font-medium">
                   {isPinDisabledByClient
-                    ? '¿Prefieres mayor seguridad con código al recibir?'
+                    ? '¿Deseas volver a exigir el PIN al entregar?'
                     : '¿Recibe un familiar/recepción o prefieres entregar sin PIN?'}
                 </span>
                 <button
                   type="button"
                   onClick={handleToggleClientPinRequirement}
                   disabled={isUpdatingPinPref}
-                  className={`px-3 py-1.5 rounded-xl font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  className={`px-3.5 py-1.5 rounded-xl font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                     isPinDisabledByClient
-                      ? 'bg-frambuesa-600 hover:bg-frambuesa-700 text-white shadow-2xs'
-                      : 'bg-white hover:bg-stone-100 text-chocolate-700 border border-trigo-300'
+                      ? 'bg-frambuesa-600 hover:bg-frambuesa-700 text-white shadow-xs'
+                      : 'bg-white hover:bg-crema text-chocolate-800 border border-trigo-300'
                   }`}
                 >
                   <span>
@@ -1123,40 +1270,41 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         )}
 
-        {/* FOTOS DE CONFIANZA: Pastel antes de salir + Prueba de entrega */}
+        {/* FOTOS DE CONFIANZA (ESTILO POLAROID BOUTIQUE) */}
         {(deliveryMeta?.fotoSalidaUrl || deliveryMeta?.fotoEntregaUrl) && (
-          <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3">
+          <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3.5">
             <div className="flex items-center gap-2 border-b border-trigo-100 pb-2.5">
               <Camera className="w-4 h-4 text-frambuesa-600" />
-              <h3 className="text-xs font-black uppercase text-chocolate-800 tracking-wider">
-                Verificación Visual de tu Pedido
+              <h3 className="font-serif text-sm font-black text-chocolate-900">
+                Verificación Fotográfica de tu Pedido
               </h3>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {deliveryMeta.fotoSalidaUrl && (
                 <button
                   type="button"
                   onClick={() =>
                     setLightboxPhoto({
                       url: deliveryMeta.fotoSalidaUrl!,
-                      title: 'Tu pastel listo al salir del taller',
+                      title: 'Tu pedido listo al salir del taller',
                     })
                   }
-                  className="text-left rounded-2xl overflow-hidden border border-trigo-200 hover:border-frambuesa-400 bg-canvas transition group cursor-pointer"
+                  className="text-left p-2.5 rounded-2xl border border-trigo-200 hover:border-frambuesa-400 bg-crema/40 transition group cursor-pointer shadow-2xs"
                 >
-                  <img
-                    src={deliveryMeta.fotoSalidaUrl}
-                    alt="Pastel listo al salir"
-                    className="w-full h-44 object-cover group-hover:scale-[1.02] transition-transform"
-                  />
-                  <div className="p-2.5">
+                  <div className="rounded-xl overflow-hidden bg-white">
+                    <img
+                      src={deliveryMeta.fotoSalidaUrl}
+                      alt="Pastel listo al salir"
+                      className="w-full h-44 object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  </div>
+                  <div className="pt-2.5 px-1">
                     <span className="text-xs font-black text-chocolate-900 block">
-                      📸 Pastel listo antes de salir
+                      📸 Listo al salir del taller
                     </span>
                     {deliveryMeta.fotoSalidaAt && (
                       <span className="text-[10px] text-chocolate-500">
-                        Tomada a las{' '}
                         {new Date(deliveryMeta.fotoSalidaAt).toLocaleTimeString('es-DO', {
                           hour: 'numeric',
                           minute: '2-digit',
@@ -1174,23 +1322,24 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                   onClick={() =>
                     setLightboxPhoto({
                       url: deliveryMeta.fotoEntregaUrl!,
-                      title: 'Confirmación fotográfica de entrega',
+                      title: 'Prueba fotográfica de entrega confirmada',
                     })
                   }
-                  className="text-left rounded-2xl overflow-hidden border border-emerald-200 hover:border-emerald-400 bg-emerald-50/40 transition group cursor-pointer"
+                  className="text-left p-2.5 rounded-2xl border border-emerald-200 hover:border-emerald-400 bg-emerald-50/50 transition group cursor-pointer shadow-2xs"
                 >
-                  <img
-                    src={deliveryMeta.fotoEntregaUrl}
-                    alt="Foto de entrega"
-                    className="w-full h-44 object-cover group-hover:scale-[1.02] transition-transform"
-                  />
-                  <div className="p-2.5">
+                  <div className="rounded-xl overflow-hidden bg-white">
+                    <img
+                      src={deliveryMeta.fotoEntregaUrl}
+                      alt="Foto de entrega"
+                      className="w-full h-44 object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  </div>
+                  <div className="pt-2.5 px-1">
                     <span className="text-xs font-black text-emerald-900 block">
-                      ✅ Foto de Entrega Confirmada
+                      ✅ Entrega confirmada
                     </span>
                     {deliveryMeta.fotoEntregaAt && (
                       <span className="text-[10px] text-emerald-700">
-                        Entregado a las{' '}
                         {new Date(deliveryMeta.fotoEntregaAt).toLocaleTimeString('es-DO', {
                           hour: 'numeric',
                           minute: '2-digit',
@@ -1205,42 +1354,43 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         )}
 
-        {/* Datos de Entrega, Repartidor y Contacto Directo */}
+        {/* DIRECCIÓN, REPARTIDOR Y CONTACTO */}
         <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-4">
-          <div className="flex items-center justify-between border-b border-trigo-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-trigo-100 pb-3">
             <div className="flex items-center gap-2">
               <MapPin className="w-4 h-4 text-frambuesa-600" />
-              <span className="text-xs font-bold text-chocolate-800 uppercase tracking-wider">
-                Dirección de Despacho
-              </span>
+              <h3 className="font-serif text-sm font-black text-chocolate-900">
+                Detalles de Entrega
+              </h3>
             </div>
-            <span className="text-xs font-bold text-chocolate-700">
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-crema text-chocolate-800 border border-trigo-200">
               {pedido.fecha_entrega ? `${formatDate(pedido.fecha_entrega)} • ` : ''}
               {pedido.hora_entrega || 'Por coordinar'}
             </span>
           </div>
 
-          <p className="text-xs text-chocolate-900 font-medium">
-            {pedido.direccion_entrega || 'Retiro en taller'}
-          </p>
-
-          {pedido.punto_referencia && (
-            <p className="text-[11px] text-frambuesa-700 font-medium italic">
-              Punto de referencia: {pedido.punto_referencia}
+          <div className="bg-canvas p-3.5 rounded-2xl border border-trigo-200/80 space-y-1">
+            <p className="text-xs sm:text-sm text-chocolate-900 font-bold leading-snug">
+              {pedido.direccion_entrega || 'Retiro en taller Delicias del Valle'}
             </p>
-          )}
+            {pedido.punto_referencia && (
+              <p className="text-xs text-frambuesa-700 font-medium italic">
+                📌 Referencia: {pedido.punto_referencia}
+              </p>
+            )}
+          </div>
 
           {(pedido.repartidor_nombre || driverCoords?.driverName) && (
-            <div className="p-3 rounded-2xl bg-crema/70 border border-trigo-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-full bg-chocolate-700 text-white flex items-center justify-center font-bold text-sm">
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-crema to-trigo-50 border border-trigo-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-chocolate-800 text-crema flex items-center justify-center font-bold text-base shadow-sm">
                   🛵
                 </div>
                 <div>
-                  <span className="text-[10px] text-gray-500 uppercase font-bold block">
+                  <span className="text-[10px] text-trigo-800 uppercase font-extrabold tracking-wider block">
                     Tu Repartidor Asignado
                   </span>
-                  <span className="text-xs font-bold text-chocolate-900">
+                  <span className="text-sm font-black text-chocolate-900">
                     {pedido.repartidor_nombre || driverCoords?.driverName}
                   </span>
                 </div>
@@ -1250,7 +1400,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                 <div className="flex items-center gap-1.5">
                   <a
                     href={`tel:${pedido.repartidor_telefono.replace(/\D/g, '')}`}
-                    className="px-3 py-1.5 bg-chocolate-700 hover:bg-chocolate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
+                    className="px-3.5 py-2 bg-chocolate-800 hover:bg-chocolate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
                   >
                     <Phone className="w-3.5 h-3.5" />
                     <span>Llamar</span>
@@ -1260,7 +1410,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                       href={driverWaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 bg-[#25D366] hover:bg-[#1EBE5D] text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
+                      className="px-3.5 py-2 bg-[#25D366] hover:bg-[#1EBE5D] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
                       <span>WhatsApp</span>
@@ -1271,55 +1421,54 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
             </div>
           )}
 
-          {/* Contacto Directo con el Taller */}
           <a
             href={workshopWaUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full py-2.5 px-3.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-bold flex items-center justify-center gap-2 transition"
+            className="w-full py-3 px-4 rounded-2xl bg-crema hover:bg-trigo-100 text-chocolate-900 border border-trigo-300 text-xs font-extrabold flex items-center justify-center gap-2 transition shadow-2xs"
           >
-            <MessageSquare className="w-4 h-4 text-emerald-600" />
+            <MessageSquare className="w-4 h-4 text-frambuesa-600" />
             <span>¿Necesitas ayuda? Escribir al Taller Delicias del Valle</span>
           </a>
         </div>
 
-        {/* GUÍA RÁPIDA DE CUIDADOS DEL PASTEL */}
-        <div className="bg-amber-50/80 p-5 rounded-3xl border border-amber-200 shadow-xs space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+        {/* TARJETA DE CUIDADOS DEL PASTEL ARTESANAL */}
+        <div className="bg-gradient-to-br from-crema via-crema-light to-white p-5 rounded-3xl border border-trigo-300 shadow-warm space-y-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-chocolate-800 text-crema flex items-center justify-center shrink-0">
               <Snowflake className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-xs font-black uppercase text-amber-950 tracking-wider">
-                Cuidados Rápidos al Recibir tu Pastel
+              <h3 className="font-serif text-sm font-black text-chocolate-900">
+                Cuidados para tu Pastel Artesanal
               </h3>
-              <p className="text-[11px] text-amber-800">
-                Para disfrutarlo fresco y con su decoración perfecta:
+              <p className="text-[11px] text-chocolate-600">
+                Recomendaciones de nuestro taller para conservar su frescura:
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-amber-950">
-            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px] text-chocolate-800">
+            <div className="bg-white/90 p-3 rounded-2xl border border-trigo-200 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-frambuesa-600 shrink-0 mt-0.5" />
               <span>
-                <strong>Refrigera al llegar:</strong> guárdalo en nevera (4°C – 6°C) lejos de olores fuertes.
+                <strong>Refrigera al recibir:</strong> guárdalo en nevera (4°C – 6°C) lejos de olores fuertes.
               </span>
             </div>
-            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
-              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="bg-white/90 p-3 rounded-2xl border border-trigo-200 flex items-start gap-2">
+              <Clock className="w-4 h-4 text-trigo-700 shrink-0 mt-0.5" />
               <span>
-                <strong>Antes de picar:</strong> sácalo 15 a 20 min antes de servir para máxima suavidad.
+                <strong>Antes de servir:</strong> sácalo 15 a 20 min antes de cortar para máxima suavidad.
               </span>
             </div>
-            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
-              <Truck className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+            <div className="bg-white/90 p-3 rounded-2xl border border-trigo-200 flex items-start gap-2">
+              <Truck className="w-4 h-4 text-chocolate-700 shrink-0 mt-0.5" />
               <span>
-                <strong>Si lo trasladas:</strong> colócalo siempre en superficie plana y con aire acondicionado.
+                <strong>Al trasladarlo:</strong> llévalo en superficie plana y con aire acondicionado.
               </span>
             </div>
-            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
-              <Flame className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="bg-white/90 p-3 rounded-2xl border border-trigo-200 flex items-start gap-2">
+              <Flame className="w-4 h-4 text-frambuesa-600 shrink-0 mt-0.5" />
               <span>
                 <strong>Evita calor directo:</strong> mantenlo alejado del sol o ventanas calientes.
               </span>
@@ -1327,32 +1476,38 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         </div>
 
-        {/* Resumen del Pedido y Saldo */}
+        {/* DETALLE DEL PEDIDO */}
         <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3">
-          <h3 className="text-xs font-bold text-chocolate-800 uppercase tracking-wider border-b border-trigo-100 pb-2">
-            Detalle del Pedido ({safeItems.length} producto{safeItems.length !== 1 ? 's' : ''})
-          </h3>
+          <div className="flex items-center justify-between border-b border-trigo-100 pb-2.5">
+            <h3 className="font-serif text-sm font-black text-chocolate-900 flex items-center gap-2">
+              <Cake className="w-4 h-4 text-frambuesa-600" />
+              <span>Detalle de tu Pedido</span>
+            </h3>
+            <span className="text-[11px] font-bold text-trigo-700">
+              {safeItems.length} producto{safeItems.length !== 1 ? 's' : ''}
+            </span>
+          </div>
 
           {safeItems.length > 0 ? (
             <div className="divide-y divide-trigo-100 text-xs">
               {safeItems.map((item, idx) => (
-                <div key={item.id || idx} className="py-2.5 flex items-center justify-between gap-3">
+                <div key={item.id || idx} className="py-3 flex items-center justify-between gap-3">
                   <div>
                     <span className="font-bold text-chocolate-900 block">
                       {item.cantidad}x {item.receta_nombre}
                     </span>
-                    <span className="text-[11px] text-gray-500 block">
+                    <span className="text-[11px] text-chocolate-500 block mt-0.5">
                       {[formatDisplayTamano(item.tamano_porciones), item.masa_base, item.relleno]
                         .filter((v) => v && !v.toLowerCase().startsWith('no aplica'))
                         .join(' • ')}
                     </span>
                     {item.dedicatoria && (
-                      <span className="text-[10px] text-frambuesa-700 italic block mt-0.5">
-                        Dedicatoria: "{item.dedicatoria}"
+                      <span className="text-[11px] text-frambuesa-700 italic block mt-0.5">
+                        “{item.dedicatoria}”
                       </span>
                     )}
                   </div>
-                  <span className="font-extrabold text-chocolate-900 font-mono">
+                  <span className="font-extrabold text-chocolate-900 font-mono shrink-0">
                     {formatCurrency(item.subtotal)}
                   </span>
                 </div>
@@ -1365,25 +1520,32 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           )}
 
           <div className="pt-3 border-t border-trigo-200 flex items-center justify-between text-xs font-bold">
-            <span className="text-gray-500">Total de la Orden:</span>
-            <span className="font-mono text-sm text-chocolate-900">{formatCurrency(pedido.total)}</span>
+            <span className="text-chocolate-600">Total de la Orden:</span>
+            <span className="font-mono text-base font-black text-chocolate-900">
+              {formatCurrency(pedido.total)}
+            </span>
           </div>
 
           {saldoPendiente > 0 && !isEntregado && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between text-xs">
-              <span className="font-bold text-amber-900">Saldo Pendiente al Recibir:</span>
-              <span className="font-black text-sm text-red-600 font-mono">
+            <div className="p-3.5 rounded-2xl bg-frambuesa-50 border border-frambuesa-200 flex items-center justify-between text-xs">
+              <span className="font-bold text-chocolate-900">Saldo Pendiente al Recibir:</span>
+              <span className="font-black text-base text-frambuesa-600 font-mono">
                 {formatCurrency(saldoPendiente)}
               </span>
             </div>
           )}
         </div>
 
-        {/* Pie de Página */}
-        <div className="text-center text-[11px] text-gray-500 py-4">
-          <p>Delicias del Valle • Repostería Artesanal Dominicana</p>
-          <p className="text-[10px] text-gray-400 mt-0.5">
-            Última actualización: {lastUpdated.toLocaleTimeString()}
+        {/* PIE DE MARCA */}
+        <div className="text-center pt-4 pb-2 space-y-1">
+          <p className="font-artisan text-2xl text-chocolate-800">Delicias del Valle</p>
+          <p className="text-[11px] font-semibold text-chocolate-600 flex items-center justify-center gap-1">
+            <span>Hecho con amor</span>
+            <Heart className="w-3 h-3 text-frambuesa-500 fill-frambuesa-500" />
+            <span>@deliciasdelvallerd</span>
+          </p>
+          <p className="text-[10px] text-trigo-700">
+            Última actualización: {lastUpdated.toLocaleTimeString('es-DO')}
           </p>
         </div>
       </div>
@@ -1392,20 +1554,20 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       {lightboxPhoto && (
         <div
           onClick={() => setLightboxPhoto(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-chocolate-900/85 backdrop-blur-sm animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl p-4 max-w-md w-full space-y-3 shadow-2xl"
+            className="bg-white rounded-3xl p-4 max-w-md w-full space-y-3 shadow-2xl border border-trigo-300"
           >
             <div className="flex items-center justify-between gap-2">
-              <h4 className="text-xs font-black text-chocolate-900 uppercase tracking-wider">
+              <h4 className="font-serif text-sm font-black text-chocolate-900">
                 {lightboxPhoto.title}
               </h4>
               <button
                 type="button"
                 onClick={() => setLightboxPhoto(null)}
-                className="p-1.5 rounded-full bg-crema hover:bg-amber-100 text-chocolate-700"
+                className="p-1.5 rounded-full bg-crema hover:bg-trigo-200 text-chocolate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
