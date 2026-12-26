@@ -479,6 +479,16 @@ export const DeliveryMode: React.FC = () => {
   };
 
   const finalizarEntrega = async (pedidoId: number) => {
+    const hasDeliveryPhoto = Boolean(deliveryMetaMap[String(pedidoId)]?.fotoEntregaUrl);
+    if (!hasDeliveryPhoto) {
+      showToast(
+        'error',
+        '📸 Foto de Entrega Obligatoria',
+        'Debes tomar una foto del pedido entregado antes de finalizar la entrega.'
+      );
+      return;
+    }
+
     const target = deliveryPedidos.find((p) => p.id === pedidoId) || cobroModalPedido;
     const pinVerified = target ? await persistPinVerificationIfMatched(target) : false;
 
@@ -488,10 +498,10 @@ export const DeliveryMode: React.FC = () => {
     setPinInput('');
     showToast(
       'success',
-      pinVerified ? '¡Entrega Verificada con PIN!' : '¡Entrega Completada!',
+      pinVerified ? '¡Entrega Verificada con Foto y PIN!' : '¡Entrega Confirmada con Foto!',
       pinVerified
-        ? 'El código PIN del cliente fue validado y la entrega quedó confirmada.'
-        : 'El pedido fue marcado como entregado exitosamente.'
+        ? 'La foto de entrega y el PIN del cliente fueron validados correctamente.'
+        : 'El pedido quedó marcado como entregado con fotografía de respaldo.'
     );
     try {
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
@@ -499,6 +509,16 @@ export const DeliveryMode: React.FC = () => {
   };
 
   const finalizarEntregaConCobro = async (pedido: Pedido) => {
+    const hasDeliveryPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoEntregaUrl);
+    if (!hasDeliveryPhoto) {
+      showToast(
+        'error',
+        '📸 Foto de Entrega Obligatoria',
+        'Debes tomar una foto de confirmación antes de registrar el cobro y cerrar la entrega.'
+      );
+      return;
+    }
+
     const flete = Number(pedido.costo_delivery ?? pedido.costo_envio ?? 0);
     const saldo = Number(pedido.saldo_pendiente ?? 0);
     const totalCobro = saldo + (pedido.cobro_delivery_al_recibir ? flete : 0);
@@ -1054,7 +1074,7 @@ export const DeliveryMode: React.FC = () => {
                         ) : (
                           <ImageIcon className="w-3.5 h-3.5" />
                         )}
-                        <span>{orderMeta?.fotoEntregaUrl ? '✓ Foto Entrega' : 'Foto Entrega'}</span>
+                        <span>{orderMeta?.fotoEntregaUrl ? '✓ Foto Entrega' : 'Foto Entrega *'}</span>
                       </button>
                     </div>
 
@@ -1335,6 +1355,7 @@ export const DeliveryMode: React.FC = () => {
         const isPinMatch = cleanedPin.length === 4 && cleanedPin === expectedPin;
         const isPinWrong = cleanedPin.length === 4 && cleanedPin !== expectedPin;
         const modalMeta = deliveryMetaMap[String(cobroModalPedido.id)];
+        const hasDeliveryPhoto = Boolean(modalMeta?.fotoEntregaUrl);
         const isUploadingModalPhoto = uploadingPhotoKey === `${cobroModalPedido.id}-entrega`;
 
         return (
@@ -1400,51 +1421,98 @@ export const DeliveryMode: React.FC = () => {
                 )}
               </div>
 
-              {/* Foto de Entrega */}
-              <div className="flex items-center justify-between gap-2 bg-crema/60 p-3 rounded-2xl border border-trigo-200">
-                <div className="flex items-center gap-2 min-w-0">
-                  {modalMeta?.fotoEntregaUrl ? (
-                    <img
-                      src={modalMeta.fotoEntregaUrl}
-                      alt="Prueba de entrega"
-                      className="w-10 h-10 rounded-xl object-cover border border-emerald-300 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-xl bg-white border border-trigo-200 flex items-center justify-center text-chocolate-400 shrink-0">
-                      <Camera className="w-5 h-5" />
+              {/* Foto de Entrega (OBLIGATORIA) */}
+              <div
+                className={`p-3.5 rounded-2xl border-2 space-y-2.5 transition-all ${
+                  hasDeliveryPhoto
+                    ? 'bg-emerald-50/80 border-emerald-300'
+                    : 'bg-rose-50/80 border-rose-300 border-dashed'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {modalMeta?.fotoEntregaUrl ? (
+                      <img
+                        src={modalMeta.fotoEntregaUrl}
+                        alt="Prueba de entrega"
+                        className="w-12 h-12 rounded-xl object-cover border-2 border-emerald-400 shrink-0 cursor-pointer"
+                        onClick={() =>
+                          setPreviewPhotoModal({
+                            url: modalMeta.fotoEntregaUrl!,
+                            title: `Prueba de Entrega — #${cobroModalPedido.numero_factura}`,
+                          })
+                        }
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-xl bg-white border border-rose-200 flex items-center justify-center text-rose-500 shrink-0">
+                        <Camera className="w-6 h-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <span className="text-xs font-black text-chocolate-900 flex items-center gap-1.5">
+                        <span>Foto de Entrega</span>
+                        <span
+                          className={`text-[9px] uppercase px-1.5 py-0.5 rounded-full font-black ${
+                            hasDeliveryPhoto
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-rose-600 text-white'
+                          }`}
+                        >
+                          {hasDeliveryPhoto ? 'Lista ✓' : 'Obligatoria'}
+                        </span>
+                      </span>
+                      <span
+                        className={`text-[10px] block mt-0.5 font-medium ${
+                          hasDeliveryPhoto ? 'text-emerald-800' : 'text-rose-700'
+                        }`}
+                      >
+                        {hasDeliveryPhoto
+                          ? 'Fotografía guardada como respaldo de entrega.'
+                          : 'Toma una foto del pedido entregado para poder finalizar.'}
+                      </span>
                     </div>
-                  )}
-                  <div className="min-w-0">
-                    <span className="text-xs font-bold text-chocolate-900 block">
-                      Foto de Entrega
-                    </span>
-                    <span className="text-[10px] text-chocolate-600 block truncate">
-                      {modalMeta?.fotoEntregaUrl ? 'Foto adjuntada ✓' : 'Opcional para respaldo visual'}
-                    </span>
                   </div>
                 </div>
+
                 <button
                   type="button"
                   onClick={() => triggerDeliveryPhotoCapture(cobroModalPedido.id, 'entrega')}
                   disabled={isUploadingModalPhoto}
-                  className="px-3 py-1.5 rounded-xl bg-chocolate-700 hover:bg-chocolate-800 text-white text-xs font-bold shrink-0 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  className={`w-full py-2.5 px-3 rounded-xl text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-60 ${
+                    hasDeliveryPhoto
+                      ? 'bg-chocolate-700 hover:bg-chocolate-800'
+                      : 'bg-frambuesa-600 hover:bg-frambuesa-700 ring-2 ring-rose-300'
+                  }`}
                 >
                   {isUploadingModalPhoto ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <Camera className="w-3.5 h-3.5" />
+                    <Camera className="w-4 h-4" />
                   )}
-                  <span>{modalMeta?.fotoEntregaUrl ? 'Cambiar' : 'Tomar'}</span>
+                  <span>
+                    {isUploadingModalPhoto
+                      ? 'Guardando fotografía...'
+                      : hasDeliveryPhoto
+                      ? 'Tomar otra foto'
+                      : '📸 Tomar Foto de Entrega (Obligatoria)'}
+                  </span>
                 </button>
               </div>
+
+              {!hasDeliveryPhoto && (
+                <p className="text-[11px] font-bold text-rose-700 text-center bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
+                  ⚠️ Toma la foto de entrega para habilitar el botón de confirmación.
+                </p>
+              )}
 
               <div className="space-y-2">
                 {modalTotalCobro > 0 ? (
                   <>
                     <button
                       type="button"
+                      disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
                       onClick={() => finalizarEntregaConCobro(cobroModalPedido)}
-                      className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all"
+                      className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                     >
                       <Check className="w-4 h-4" />
                       <span>Sí, Cobro Recibido y Entregado</span>
@@ -1452,8 +1520,9 @@ export const DeliveryMode: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
                       onClick={() => finalizarEntrega(cobroModalPedido.id)}
-                      className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center"
+                      className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       Entregado sin Cobro (Ya pagado o transferido)
                     </button>
@@ -1461,8 +1530,9 @@ export const DeliveryMode: React.FC = () => {
                 ) : (
                   <button
                     type="button"
+                    disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
                     onClick={() => finalizarEntrega(cobroModalPedido.id)}
-                    className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all"
+                    className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                   >
                     <Check className="w-4 h-4" />
                     <span>Confirmar Pedido Entregado</span>
