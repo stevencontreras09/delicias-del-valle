@@ -23,13 +23,23 @@ import {
   Clock,
   TrendingUp,
   Boxes,
+  Share2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { Badge } from '../ui/Badge';
 import { generarPdfPedido } from '../../utils/pdfGenerator';
 import { generarMensajePedidoWhatsApp } from '../../utils/whatsappShare';
 import { PaymentRecordModal } from './PaymentRecordModal';
 import { QuoteMaterialsBreakdown } from '../inventory/QuoteMaterialsBreakdown';
-import { getGoogleMapsUrl, getWazeUrl, generateDriverWhatsAppMessage, calcularTarifaDeliveryEscalonada } from '../../utils/deliveryHelper';
+import {
+  getGoogleMapsUrl,
+  getWazeUrl,
+  generateDriverWhatsAppMessage,
+  generateClientDeliveryNotificationUrl,
+  buildPublicTrackingUrl,
+  calcularTarifaDeliveryEscalonada,
+} from '../../utils/deliveryHelper';
 import { CakeCareCard } from '../delivery/CakeCareCard';
 
 interface OrderDetailModalProps {
@@ -70,10 +80,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onRequestDelete,
   onSavePayment,
 }) => {
-  const { zonasDelivery } = useApp();
+  const { zonasDelivery, showToast } = useApp();
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
   const [showCareCard, setShowCareCard] = useState(false);
   const [isMaterialsOpen, setIsMaterialsOpen] = useState(false);
+  const [copiedTrackingLink, setCopiedTrackingLink] = useState(false);
 
   if (!pedido) return null;
 
@@ -82,8 +93,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const escalaDeliveryInfo = useMemo(() => {
     return calcularTarifaDeliveryEscalonada(zonaAsignada?.tarifa || 0, Number(pedido.subtotal || 0));
   }, [zonaAsignada, pedido.subtotal]);
-  const mapsUrl = getGoogleMapsUrl(pedido.direccion_entrega || '', pedido.punto_referencia);
-  const wazeUrl = getWazeUrl(pedido.direccion_entrega || '');
+  const mapsUrl = getGoogleMapsUrl(pedido.direccion_entrega || '', pedido.punto_referencia, pedido.maps_url);
+  const wazeUrl = getWazeUrl(pedido.direccion_entrega || '', pedido.maps_url);
+  const clientTrackingWaUrl = generateClientDeliveryNotificationUrl(pedido);
   const driverWaUrl = generateDriverWhatsAppMessage(pedido.repartidor_telefono || '', pedido, {
     nombre: pedido.cliente_nombre,
     telefono: pedido.cliente_telefono,
@@ -443,6 +455,37 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   <Send className="w-4 h-4" />
                   <span>Despachar a Chofer vía WhatsApp</span>
                 </a>
+
+                <a
+                  href={clientTrackingWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition shadow-xs"
+                  title="Enviar al cliente el enlace interactivo con la ruta de entrega en vivo"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Enviar Rastreo al Cliente</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildPublicTrackingUrl(pedido);
+                    navigator.clipboard.writeText(url);
+                    setCopiedTrackingLink(true);
+                    showToast('success', 'Enlace Copiado', 'Enlace de rastreo en vivo copiado al portapapeles.');
+                    setTimeout(() => setCopiedTrackingLink(false), 2200);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-trigo-300 hover:bg-crema text-chocolate-800 text-xs font-bold transition cursor-pointer shadow-2xs"
+                  title="Copiar enlace público de rastreo para compartir manualmente"
+                >
+                  {copiedTrackingLink ? (
+                    <Check className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-chocolate-600" />
+                  )}
+                  <span>{copiedTrackingLink ? 'Link Copiado' : 'Copiar Link Rastreo'}</span>
+                </button>
               </div>
             </div>
           ) : (

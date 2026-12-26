@@ -2517,3 +2517,343 @@ export async function uploadComprobanteBazaarToSupabase(
     };
   }
 }
+
+// ============================================================================
+// RASTREO PÚBLICO DE PEDIDOS Y GPS EN VIVO DEL REPARTIDOR
+// ============================================================================
+
+export interface DriverLiveLocation {
+  driverId?: number | string;
+  driverName: string;
+  lat: number;
+  lng: number;
+  heading?: number | null;
+  speedKmh?: number | null;
+  timestamp: number;
+  activePedidoIds?: number[];
+  active?: boolean;
+}
+
+const DRIVER_TRACKING_CONFIG_KEY = 'driver_live_tracking';
+const DRIVER_LOCATION_MAX_AGE_MS = 1000 * 60 * 45; // 45 minutos
+
+/**
+ * Persiste la última posición GPS del repartidor en Supabase (`configuracion`),
+ * permitiendo que el cliente vea la ruta y ubicación en vivo inmediatamente al abrir
+ * el enlace de rastreo, sin depender únicamente de eventos Broadcast efímeros.
+ */
+export async function saveDriverLiveLocationInSupabase(
+  location: DriverLiveLocation
+): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  try {
+    const driverKey = String(location.driverId || location.driverName || 'default')
+      .trim()
+      .toLowerCase();
+
+    const { data: currentRow } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', DRIVER_TRACKING_CONFIG_KEY)
+      .maybeSingle();
+
+    const prevVal =
+      currentRow?.valor && typeof currentRow.valor === 'object' ? currentRow.valor : {};
+    const byDriver: Record<string, DriverLiveLocation> = {
+      ...(prevVal.byDriver && typeof prevVal.byDriver === 'object' ? prevVal.byDriver : {}),
+    };
+
+    const normalizedLoc: DriverLiveLocation = {
+      ...location,
+      timestamp: location.timestamp || Date.now(),
+      active: location.active !== false,
+    };
+
+    byDriver[driverKey] = normalizedLoc;
+
+    // Limpiar entradas muy antiguas (> 6 horas) para mantener el registro compacto
+    const now = Date.now();
+    Object.keys(byDriver).forEach((k) => {
+      if (now - (byDriver[k]?.timestamp || 0) > 1000 * 60 * 60 * 6) {
+        delete byDriver[k];
+      }
+    });
+
+    const nextVal = {
+      latest: normalizedLoc,
+      byDriver,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await client.from('configuracion').upsert(
+      {
+        clave: DRIVER_TRACKING_CONFIG_KEY,
+        valor: nextVal,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'clave' }
+    );
+
+    return !error;
+  } catch (err) {
+    console.warn('No se pudo persistir ubicación GPS del repartidor en Supabase:', err);
+    return false;
+  }
+}
+
+/**
+ * Consulta en Supabase la última ubicación GPS activa del repartidor para un pedido específico.
+ */
+export async function fetchDriverLiveTrackingFromSupabase(
+  pedidoId?: number,
+  repartidorNombre?: string
+): Promise<DriverLiveLocation | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  try {
+    const { data: row } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', DRIVER_TRACKING_CONFIG_KEY)
+      .maybeSingle();
+
+    const val = row?.valor;
+    if (!val || typeof val !== 'object') return null;
+
+    const now = Date.now();
+    const isFresh = (loc?: DriverLiveLocation | null): loc is DriverLiveLocation =>
+      Boolean(
+        loc &&
+          loc.active !== false &&
+          typeof loc.lat === 'number' &&
+          typeof loc.lng === 'number' &&
+          !isNaN(loc.lat) &&
+          !isNaN(loc.lng) &&
+          now - (loc.timestamp || 0) < DRIVER_LOCATION_MAX_AGE_MS
+      );
+
+    const drivers: DriverLiveLocation[] =
+      val.byDriver && typeof val.byDriver === 'object' ? Object.values(val.byDriver) : [];
+
+    // 1. Prioridad máxima: repartidor que tiene explícitamente este pedido en su lista de ruta activa
+    if (pedidoId) {
+      const byPedido = drivers.find(
+        (d) => isFresh(d) && Array.isArray(d.activePedidoIds) && d.activePedidoIds.includes(pedidoId)
+      );
+      if (byPedido) return byPedido;
+    }
+
+    // 2. Coincidencia por nombre del repartidor asignado al pedido
+    if (repartidorNombre && repartidorNombre.trim()) {
+      const targetName = repartidorNombre.trim().toLowerCase();
+      const byName = drivers.find(
+        (d) =>
+          isFresh(d) &&
+          d.driverName &&
+          (d.driverName.toLowerCase().includes(targetName) ||
+            targetName.includes(d.driverName.toLowerCase()))
+      );
+      if (byName) return byName;
+    }
+
+    // 3. Fallback al repartidor activo más reciente
+    if (isFresh(val.latest)) {
+      return val.latest;
+    }
+
+    const anyFresh = drivers
+      .filter(isFresh)
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0];
+
+    return anyFresh || null;
+  } catch (err) {
+    console.warn('Error consultando GPS del repartidor:', err);
+    return null;
+  }
+}
+
+/**
+ * Carga un pedido público para la página de rastreo del cliente, incluyendo:
+ * - Sus ítems (`pedido_items(*)`) para evitar fallos de renderizado.
+ * - Su metadata GPS (`maps_url` y `punto_referencia`) desde `configuracion.ubicaciones_gps_meta`.
+ * - Búsqueda tolerante por ID (`pid`), número de factura normalizado/legado o teléfono.
+ */
+export async function fetchPublicOrderForTracking(
+  orderQuery: string,
+  pedidoIdParam?: string | null
+): Promise<Pedido | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  const query = decodeURIComponent(orderQuery || '').trim();
+  const explicitId = pedidoIdParam ? parseInt(String(pedidoIdParam).trim(), 10) : NaN;
+  let foundRow: any = null;
+
+  // Intento 0: ID explícito en el enlace (?pid=123)
+  if (!isNaN(explicitId) && explicitId > 0) {
+    const { data } = await client
+      .from('pedidos')
+      .select('*, pedido_items(*)')
+      .eq('id', explicitId)
+      .maybeSingle();
+    if (data) foundRow = data;
+  }
+
+  // Intento A: query es un ID numérico directo
+  if (!foundRow && query) {
+    const numericId = parseInt(query, 10);
+    if (!isNaN(numericId) && String(numericId) === query) {
+      const { data } = await client
+        .from('pedidos')
+        .select('*, pedido_items(*)')
+        .eq('id', numericId)
+        .maybeSingle();
+      if (data) foundRow = data;
+    }
+  }
+
+  // Intento B: buscar por número de factura (exacto, normalizado o legado FAC-/PED-/DVF-)
+  if (!foundRow && query) {
+    const normalizedQuery = normalizeNumeroFactura(query);
+    const filters: string[] = [`numero_factura.ilike.%${query}%`];
+    if (normalizedQuery && normalizedQuery.toLowerCase() !== query.toLowerCase()) {
+      filters.push(`numero_factura.ilike.%${normalizedQuery}%`);
+    }
+    const suffixMatch = query.match(/^(?:DVF|FAC|PED)-(?:\d{4}-)?(\d+)$/i);
+    if (suffixMatch) {
+      const numOnly = parseInt(suffixMatch[1], 10);
+      if (!isNaN(numOnly) && numOnly > 0) {
+        const padded3 = String(numOnly).padStart(3, '0');
+        filters.push(`numero_factura.ilike.%-${padded3}`);
+        filters.push(`id.eq.${numOnly}`);
+      }
+    }
+
+    const { data } = await client
+      .from('pedidos')
+      .select('*, pedido_items(*)')
+      .or(Array.from(new Set(filters)).join(','))
+      .order('id', { ascending: false })
+      .limit(1);
+
+    if (data && data.length > 0) foundRow = data[0];
+  }
+
+  // Intento C: buscar por teléfono del cliente
+  if (!foundRow && query.length >= 7) {
+    const cleanPhone = query.replace(/\D/g, '');
+    if (cleanPhone.length >= 7) {
+      const { data } = await client
+        .from('pedidos')
+        .select('*, pedido_items(*)')
+        .ilike('cliente_telefono', `%${cleanPhone}%`)
+        .order('id', { ascending: false })
+        .limit(1);
+      if (data && data.length > 0) foundRow = data[0];
+    }
+  }
+
+  if (!foundRow) return null;
+
+  // Hidratar maps_url y punto_referencia desde configuracion.ubicaciones_gps_meta
+  let metaMapsUrl: string | undefined;
+  let metaPuntoRef: string | undefined;
+  try {
+    const { data: ubiRow } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', 'ubicaciones_gps_meta')
+      .maybeSingle();
+
+    const ubiVal = ubiRow?.valor;
+    if (ubiVal && typeof ubiVal === 'object') {
+      const normalizedFactura = normalizeNumeroFactura(foundRow.numero_factura, Number(foundRow.id));
+      const pedMeta =
+        ubiVal.pedidos?.[String(foundRow.id)] ||
+        ubiVal.pedidos?.[normalizedFactura] ||
+        ubiVal.pedidos?.[foundRow.numero_factura];
+
+      if (pedMeta) {
+        metaMapsUrl = pedMeta.maps_url || undefined;
+        metaPuntoRef = pedMeta.punto_referencia || undefined;
+      }
+
+      // Si el pedido no tenía maps_url, intentar recuperarlo de la ficha del cliente por teléfono o nombre
+      if (!foundRow.maps_url && !metaMapsUrl && ubiVal.clientes && typeof ubiVal.clientes === 'object') {
+        const cleanPhone = String(foundRow.cliente_telefono || '').replace(/\D/g, '');
+        const cleanName = String(foundRow.cliente_nombre || '').trim().toLowerCase();
+        const clientEntries: any[] = Object.values(ubiVal.clientes);
+        const matchedClientMeta = clientEntries.find((entry) => {
+          if (!entry || entry._deleted || !entry.maps_url) return false;
+          const entryPhone = String(entry.telefono || '').replace(/\D/g, '');
+          const entryName = String(entry.nombre || '').trim().toLowerCase();
+          return (
+            (cleanPhone.length >= 7 && entryPhone.includes(cleanPhone.slice(-7))) ||
+            (cleanName.length >= 3 && entryName === cleanName)
+          );
+        });
+        if (matchedClientMeta) {
+          metaMapsUrl = matchedClientMeta.maps_url;
+          if (!metaPuntoRef && matchedClientMeta.punto_referencia) {
+            metaPuntoRef = matchedClientMeta.punto_referencia;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('No se pudo cargar ubicaciones_gps_meta para seguimiento público:', err);
+  }
+
+  const normalizedFactura = normalizeNumeroFactura(foundRow.numero_factura, Number(foundRow.id));
+
+  return {
+    id: Number(foundRow.id),
+    cotizacion_id: foundRow.cotizacion_id ? Number(foundRow.cotizacion_id) : undefined,
+    numero_factura: normalizedFactura,
+    cliente_nombre: foundRow.cliente_nombre || 'Cliente',
+    cliente_telefono: foundRow.cliente_telefono || '',
+    fecha_pedido: foundRow.fecha_pedido || '',
+    fecha_entrega: foundRow.fecha_entrega || '',
+    hora_entrega: foundRow.hora_entrega || 'Por coordinar',
+    tipo_entrega: foundRow.tipo_entrega || 'domicilio',
+    direccion_entrega: foundRow.direccion_entrega || '',
+    subtotal: Number(foundRow.subtotal || 0),
+    costo_envio: Number(foundRow.costo_envio || 0),
+    total: Number(foundRow.total || 0),
+    anticipo_pagado: Number(foundRow.anticipo_pagado || 0),
+    saldo_pendiente: Number(foundRow.saldo_pendiente || 0),
+    estado: foundRow.estado || 'confirmado',
+    checklist_completado: foundRow.checklist_completado || {},
+    inventario_descontado: Boolean(foundRow.inventario_descontado),
+    tipo_despacho:
+      (foundRow.tipo_despacho as any) ||
+      (foundRow.tipo_entrega === 'domicilio' ? 'delivery' : 'retiro'),
+    zona_delivery_id: foundRow.zona_delivery_id ? Number(foundRow.zona_delivery_id) : undefined,
+    costo_delivery: Number(foundRow.costo_delivery ?? foundRow.costo_envio ?? 0),
+    punto_referencia: foundRow.punto_referencia || metaPuntoRef || '',
+    repartidor_nombre: foundRow.repartidor_nombre || '',
+    repartidor_telefono: foundRow.repartidor_telefono || '',
+    cobro_delivery_al_recibir: Boolean(foundRow.cobro_delivery_al_recibir),
+    maps_url: foundRow.maps_url || metaMapsUrl || undefined,
+    created_at: foundRow.created_at || new Date().toISOString(),
+    items: (foundRow.pedido_items || []).map((item: any) => ({
+      id: `item-ped-${item.id}`,
+      receta_id: item.receta_id ? Number(item.receta_id) : undefined,
+      receta_nombre: item.receta_nombre || 'Producto artesanal',
+      tamano_porciones: item.tamano_porciones || 'Estándar',
+      masa_base: item.masa_base || '',
+      relleno: item.relleno || '',
+      decoracion: item.decoracion || '',
+      dedicatoria: item.dedicatoria || '',
+      extras_texto: (item.extras_texto || '').replace(/<!--costo_meta:.*?-->/g, '').trim(),
+      cantidad: Number(item.cantidad || 1),
+      precio_unitario: Number(item.precio_unitario || 0),
+      subtotal: Number(item.subtotal || 0),
+      factor_receta: Number(item.factor_receta || 1),
+    })),
+    pagos: [],
+  };
+}

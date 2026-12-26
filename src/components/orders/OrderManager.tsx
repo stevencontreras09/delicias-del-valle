@@ -260,7 +260,7 @@ export const OrderManager: React.FC = () => {
                   ) : (
                     columnOrders.map((pedido) => {
                       const isDelivery = pedido.tipo_despacho === 'delivery' || pedido.tipo_entrega === 'domicilio';
-                      const mapsUrl = getGoogleMapsUrl(pedido.direccion_entrega || '', pedido.punto_referencia);
+                      const mapsUrl = getGoogleMapsUrl(pedido.direccion_entrega || '', pedido.punto_referencia, pedido.maps_url);
                       const driverWaUrl = generateDriverWhatsAppMessage(
                         pedido.repartidor_telefono || '',
                         pedido,
@@ -569,7 +569,7 @@ export const OrderManager: React.FC = () => {
                         {(p.tipo_despacho === 'delivery' || p.tipo_entrega === 'domicilio') && (
                           <>
                             <a
-                              href={getGoogleMapsUrl(p.direccion_entrega || '', p.punto_referencia)}
+                              href={getGoogleMapsUrl(p.direccion_entrega || '', p.punto_referencia, p.maps_url)}
                               target="_blank"
                               rel="noreferrer"
                               title="Navegación GPS Google Maps"

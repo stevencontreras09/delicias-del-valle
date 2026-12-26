@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Pedido } from '../../types';
 import {
   DELICIAS_WORKSHOP_COORDS,
@@ -7,10 +9,17 @@ import {
   OptimizedRouteResult,
   extractCoordsFromPedido,
   buildGoogleMapsMultiStopUrl,
+  calculateHaversineDistanceKm,
+  estimateDrivingMinutes,
+  fetchRoadRouteGeometry,
 } from '../../utils/routeOptimizer';
-import { formatCurrency, formatDisplayTamano } from '../../utils/formatters';
-import { getGoogleMapsUrl, getWazeUrl, generateClientDeliveryNotificationUrl } from '../../utils/deliveryHelper';
-import { getResolvedGoogleMapsApiKey } from '../maps/MapLocationPicker';
+import { formatCurrency } from '../../utils/formatters';
+import {
+  getGoogleMapsUrl,
+  getWazeUrl,
+  generateClientDeliveryNotificationUrl,
+  buildPublicTrackingUrl,
+} from '../../utils/deliveryHelper';
 import {
   Navigation,
   Compass,
@@ -18,42 +27,94 @@ import {
   Clock,
   Phone,
   MessageSquare,
-  CheckCircle2,
   AlertTriangle,
   RotateCcw,
-  Sparkles,
   ArrowUp,
   ArrowDown,
   ExternalLink,
-  ChevronRight,
   Crosshair,
   Truck,
   Store,
   Check,
+  Layers,
+  Copy,
 } from 'lucide-react';
 
 interface DeliveryRoutePlannerProps {
   pedidos: Pedido[];
+  liveDriverCoords?: { lat: number; lng: number } | null;
   onMarkAsDelivered: (pedido: Pedido) => void;
   onStartRoute: (pedidoId: number) => void;
   onOpenLocationModal?: (pedido: Pedido) => void;
 }
 
+const createOriginMarkerIcon = (isGps: boolean) =>
+  L.divIcon({
+    className: 'custom-route-origin-pin',
+    html: `
+      <div style="width: 36px; height: 36px; border-radius: 9999px; background: ${
+        isGps ? '#0284c7' : '#5D4037'
+      }; color: #ffffff; border: 3px solid #ffffff; box-shadow: 0 4px 12px rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; font-size: 16px;">
+        ${isGps ? '🛵' : '🏬'}
+      </div>
+    `,
+    iconSize: [36, 36],
+    iconAnchor: [18, 18],
+  });
+
+const createNumberedStopIcon = (stopIndex: number, isEnCamino: boolean) =>
+  L.divIcon({
+    className: 'custom-route-stop-pin',
+    html: `
+      <div style="width: 32px; height: 32px; border-radius: 9999px; background: ${
+        isEnCamino ? '#0284c7' : '#E91E63'
+      }; color: #ffffff; border: 3px solid #ffffff; box-shadow: 0 4px 10px rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;">
+        ${stopIndex}
+      </div>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
+
+const escapeHtml = (value: string): string =>
+  String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
 export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
   pedidos,
+  liveDriverCoords = null,
   onMarkAsDelivered,
   onStartRoute,
   onOpenLocationModal,
 }) => {
-  const apiKey = getResolvedGoogleMapsApiKey();
-
   // Modo de origen: 'workshop' (Taller Delicias del Valle) o 'current_gps' (Ubicación actual del motorista)
-  const [originMode, setOriginMode] = useState<'workshop' | 'current_gps'>('workshop');
-  const [currentGps, setCurrentGps] = useState<{ lat: number; lng: number } | null>(null);
+  const [originMode, setOriginMode] = useState<'workshop' | 'current_gps'>(
+    liveDriverCoords ? 'current_gps' : 'workshop'
+  );
+  const [currentGps, setCurrentGps] = useState<{ lat: number; lng: number } | null>(liveDriverCoords);
   const [isLocating, setIsLocating] = useState(false);
+  const [mapLayerType, setMapLayerType] = useState<'roadmap' | 'hybrid'>('roadmap');
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
-  // Lista de pedidos mapeados ordenada
-  const [customSequence, setCustomSequence] = useState<Pedido[]>([]);
+  // Lista de pedidos mapeados ordenada (respetando cambios manuales mientras no cambien los IDs)
+  const [customSequenceIds, setCustomSequenceIds] = useState<number[]>([]);
+  const lastMappedSignatureRef = useRef<string>('');
+
+  // Refs de Leaflet
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
+
+  // Sincronizar liveDriverCoords si el repartidor activa el GPS desde la barra superior
+  useEffect(() => {
+    if (liveDriverCoords) {
+      setCurrentGps(liveDriverCoords);
+    }
+  }, [liveDriverCoords]);
 
   // Origen activo
   const activeOrigin = useMemo(() => {
@@ -67,15 +128,38 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
     return DELICIAS_WORKSHOP_COORDS;
   }, [originMode, currentGps]);
 
-  // Inicializar o resetear la ruta cuando cambian los pedidos
+  // Re-optimizar solo cuando cambian los pedidos mapeados o el modo de origen
   useEffect(() => {
-    const route = optimizeDeliveryRoute(pedidos, activeOrigin);
-    const ordered = route.stops.map((s) => s.pedido);
-    setCustomSequence(ordered);
-  }, [pedidos, activeOrigin]);
+    const mappedIds = pedidos
+      .filter((p) => Boolean(extractCoordsFromPedido(p)))
+      .map((p) => p.id)
+      .sort((a, b) => a - b)
+      .join(',');
+
+    const sig = `${originMode}|${mappedIds}`;
+    if (sig !== lastMappedSignatureRef.current) {
+      lastMappedSignatureRef.current = sig;
+      const route = optimizeDeliveryRoute(pedidos, activeOrigin);
+      setCustomSequenceIds(route.stops.map((s) => s.pedido.id));
+    }
+  }, [pedidos, originMode, activeOrigin]);
+
+  // Resolver lista actual de objetos Pedido a partir de customSequenceIds
+  const customSequence = useMemo(() => {
+    const pedidoById = new Map(pedidos.map((p) => [p.id, p]));
+    return customSequenceIds
+      .map((id) => pedidoById.get(id))
+      .filter((p): p is Pedido => Boolean(p && extractCoordsFromPedido(p)));
+  }, [customSequenceIds, pedidos]);
 
   // Obtener geolocalización del motorista
   const handleGetGpsLocation = () => {
+    if (liveDriverCoords) {
+      setCurrentGps(liveDriverCoords);
+      setOriginMode('current_gps');
+      return;
+    }
+
     if (!navigator.geolocation) {
       alert('Tu navegador o dispositivo no soporta geolocalización GPS.');
       return;
@@ -97,9 +181,8 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
     );
   };
 
-  // Re-optimizar la ruta calculada según la secuencia actual
+  // Calcular ruta según la secuencia actual
   const currentRouteData: OptimizedRouteResult = useMemo(() => {
-    // Si la secuencia fue alterada manualmente, construimos paradas respetando el orden
     if (customSequence.length > 0) {
       const stops: RouteStop[] = [];
       let prevLat = activeOrigin.lat;
@@ -111,18 +194,9 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
         const coords = extractCoordsFromPedido(p);
         if (!coords) return;
 
-        const legDist = Math.round(
-          ((Math.acos(
-            Math.sin((prevLat * Math.PI) / 180) * Math.sin((coords.lat * Math.PI) / 180) +
-              Math.cos((prevLat * Math.PI) / 180) *
-                Math.cos((coords.lat * Math.PI) / 180) *
-                Math.cos(((coords.lng - prevLng) * Math.PI) / 180)
-          ) *
-            6371) ||
-            0) * 1.3 * 10
-        ) / 10;
-
-        const legMins = Math.max(3, Math.round((legDist / 22) * 60 + 4));
+        const straightKm = calculateHaversineDistanceKm(prevLat, prevLng, coords.lat, coords.lng);
+        const legDist = Math.round(straightKm * 1.3 * 10) / 10;
+        const legMins = estimateDrivingMinutes(legDist);
 
         totalKm += legDist;
         totalMins += legMins;
@@ -160,21 +234,187 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
     return optimizeDeliveryRoute(pedidos, activeOrigin);
   }, [customSequence, activeOrigin, pedidos]);
 
+  // Inicializar mapa interactivo Leaflet
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+
+    const map = L.map(mapContainerRef.current, {
+      center: [activeOrigin.lat, activeOrigin.lng],
+      zoom: 13,
+      zoomControl: true,
+      attributionControl: false,
+    });
+
+    const tileLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es', {
+      maxZoom: 20,
+    }).addTo(map);
+
+    let switchedToBackup = false;
+    tileLayer.on('tileerror', () => {
+      if (!switchedToBackup) {
+        switchedToBackup = true;
+        tileLayer.setUrl('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+      }
+    });
+
+    const layerGroup = L.layerGroup().addTo(map);
+
+    mapInstanceRef.current = map;
+    tileLayerRef.current = tileLayer;
+    routeLayerGroupRef.current = layerGroup;
+
+    const timer = window.setTimeout(() => map.invalidateSize(), 200);
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+      resizeObserver = new ResizeObserver(() => map.invalidateSize());
+      resizeObserver.observe(mapContainerRef.current);
+    }
+
+    return () => {
+      window.clearTimeout(timer);
+      if (resizeObserver) resizeObserver.disconnect();
+      map.remove();
+      mapInstanceRef.current = null;
+      tileLayerRef.current = null;
+      routeLayerGroupRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Cambiar capa Calles / Satélite
+  useEffect(() => {
+    if (!tileLayerRef.current) return;
+    const url =
+      mapLayerType === 'hybrid'
+        ? 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=es'
+        : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=es';
+    tileLayerRef.current.setUrl(url);
+  }, [mapLayerType]);
+
+  // Dibujar origen, paradas numeradas y polilínea de la ruta vial real
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const layerGroup = routeLayerGroupRef.current;
+    if (!map || !layerGroup) return;
+
+    const abortController = new AbortController();
+    layerGroup.clearLayers();
+
+    const originLatLng: [number, number] = [currentRouteData.origin.lat, currentRouteData.origin.lng];
+    L.marker(originLatLng, {
+      icon: createOriginMarkerIcon(originMode === 'current_gps'),
+      zIndexOffset: 500,
+    })
+      .bindPopup(
+        `<div style="font-size:12px;"><strong>${escapeHtml(
+          currentRouteData.origin.name
+        )}</strong><br/>Punto de salida de la ruta</div>`
+      )
+      .addTo(layerGroup);
+
+    const boundsPoints: [number, number][] = [originLatLng];
+
+    currentRouteData.stops.forEach((stop) => {
+      const p = stop.pedido;
+      const isEnCamino = (p.estado as string) === 'en_camino' || p.estado === 'listo';
+      const pt: [number, number] = [stop.latitude, stop.longitude];
+      boundsPoints.push(pt);
+
+      const saldo = Number(p.saldo_pendiente) || 0;
+      const popupHtml = `
+        <div style="font-size:12px; min-width:160px;">
+          <div style="font-weight:800; color:#5D4037;">Parada #${stop.stopIndex} — ${escapeHtml(
+        p.cliente_nombre
+      )}</div>
+          <div style="font-size:11px; color:#666; margin-top:2px;">${escapeHtml(
+            p.numero_factura
+          )} • +${stop.distanceFromPreviousKm} km (~${stop.estimatedMinutesFromPrevious} min)</div>
+          <div style="font-size:11px; margin-top:4px;">${escapeHtml(
+            p.direccion_entrega || 'Ubicación GPS'
+          )}</div>
+          ${
+            saldo > 0
+              ? `<div style="font-size:11px; color:#dc2626; font-weight:700; margin-top:4px;">Cobrar: ${escapeHtml(
+                  formatCurrency(saldo)
+                )}</div>`
+              : ''
+          }
+        </div>
+      `;
+
+      L.marker(pt, {
+        icon: createNumberedStopIcon(stop.stopIndex, isEnCamino),
+        zIndexOffset: 400 + stop.stopIndex,
+      })
+        .bindPopup(popupHtml)
+        .addTo(layerGroup);
+    });
+
+    if (currentRouteData.stops.length > 0) {
+      const routePoints = [
+        { lat: currentRouteData.origin.lat, lng: currentRouteData.origin.lng },
+        ...currentRouteData.stops.map((s) => ({ lat: s.latitude, lng: s.longitude })),
+      ];
+
+      // Polilínea inicial inmediata (línea punteada suave mientras carga la ruta vial real)
+      const fallbackPolyline = L.polyline(
+        routePoints.map((pt) => [pt.lat, pt.lng] as [number, number]),
+        {
+          color: '#E91E63',
+          weight: 4,
+          opacity: 0.7,
+          dashArray: '8, 8',
+        }
+      ).addTo(layerGroup);
+
+      // Consultar trazado real por calles (OSRM)
+      fetchRoadRouteGeometry(routePoints, abortController.signal).then((geo) => {
+        if (abortController.signal.aborted) return;
+        if (geo.isRoadGeometry && geo.coordinates.length >= 2) {
+          layerGroup.removeLayer(fallbackPolyline);
+          L.polyline(geo.coordinates, {
+            color: '#E91E63',
+            weight: 5,
+            opacity: 0.9,
+            lineJoin: 'round',
+          }).addTo(layerGroup);
+        }
+      });
+    }
+
+    if (boundsPoints.length >= 2) {
+      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [36, 36], maxZoom: 16 });
+    } else if (boundsPoints.length === 1) {
+      map.setView(boundsPoints[0], 14);
+    }
+
+    return () => {
+      abortController.abort();
+    };
+  }, [currentRouteData, originMode]);
+
   // Reordenar paradas manualmente
   const handleMoveStop = (index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= customSequence.length) return;
+    if (targetIndex < 0 || targetIndex >= customSequenceIds.length) return;
 
-    const updated = [...customSequence];
+    const updated = [...customSequenceIds];
     const [moved] = updated.splice(index, 1);
     updated.splice(targetIndex, 0, moved);
-    setCustomSequence(updated);
+    setCustomSequenceIds(updated);
   };
 
   // Re-optimizar automáticamente desde cero
   const handleResetOptimalRoute = () => {
     const route = optimizeDeliveryRoute(pedidos, activeOrigin);
-    setCustomSequence(route.stops.map((s) => s.pedido));
+    setCustomSequenceIds(route.stops.map((s) => s.pedido.id));
+  };
+
+  const handleCopyTracking = (p: Pedido) => {
+    const url = buildPublicTrackingUrl(p);
+    navigator.clipboard.writeText(url);
+    setCopiedId(p.id);
+    setTimeout(() => setCopiedId(null), 2000);
   };
 
   return (
@@ -276,21 +516,29 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
         </div>
       </div>
 
-      {/* 2. Mapa Interactivo de la Ruta con Google Maps oficial */}
+      {/* 2. Mapa Interactivo Multi-Parada con Trazado Real de Ruta */}
       <div className="rounded-3xl overflow-hidden border-2 border-trigo-300 shadow-warm bg-white">
-        <iframe
-          title="Vista de Ruta Google Maps"
-          src={`https://maps.google.com/maps?q=${encodeURIComponent(
-            currentRouteData.stops.length > 0
-              ? `${currentRouteData.stops[0].latitude},${currentRouteData.stops[0].longitude}`
-              : `${activeOrigin.lat},${activeOrigin.lng}`
-          )}&z=14&output=embed`}
-          width="100%"
-          height="300"
-          style={{ border: 0 }}
-          loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
-        />
+        <div className="relative">
+          <div ref={mapContainerRef} className="w-full h-[320px] z-0" />
+
+          {/* Selector de Capa Calles / Satélite */}
+          <button
+            type="button"
+            onClick={() => setMapLayerType((prev) => (prev === 'roadmap' ? 'hybrid' : 'roadmap'))}
+            className="absolute top-3 right-3 z-[400] px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-white text-chocolate-800 border border-trigo-300 shadow-md text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            title="Cambiar vista del mapa"
+          >
+            <Layers className="w-3.5 h-3.5 text-frambuesa-600" />
+            <span>{mapLayerType === 'roadmap' ? 'Satélite' : 'Calles'}</span>
+          </button>
+
+          {/* Leyenda de Pines */}
+          <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur-xs px-2.5 py-1.5 rounded-xl border border-trigo-200 shadow-sm text-[10px] font-bold text-chocolate-800 flex items-center gap-2.5">
+            <span>{originMode === 'current_gps' ? '🛵 Origen GPS' : '🏬 Taller'}</span>
+            <span className="text-frambuesa-600">● Paradas ({currentRouteData.stops.length})</span>
+          </div>
+        </div>
+
         <div className="p-3 bg-crema/70 border-t border-trigo-200 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-chocolate-800">
             <Navigation className="w-4 h-4 text-frambuesa-600 shrink-0" />
@@ -348,8 +596,8 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
               const isEnCamino = (p.estado as string) === 'en_camino' || p.estado === 'listo';
               const isEntregado = p.estado === 'entregado';
               const saldo = Number(p.saldo_pendiente) || 0;
-              const mapsUrl = p.maps_url || getGoogleMapsUrl(p.direccion_entrega || '', p.punto_referencia);
-              const wazeUrl = getWazeUrl(p.direccion_entrega || '');
+              const mapsUrl = getGoogleMapsUrl(p.direccion_entrega || '', p.punto_referencia, p.maps_url);
+              const wazeUrl = getWazeUrl(p.direccion_entrega || '', p.maps_url);
               const clientNotifyWaUrl = generateClientDeliveryNotificationUrl(p);
 
               return (
@@ -397,7 +645,7 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
                       )}
 
                       {/* Tramo intermedio */}
-                      <div className="flex items-center gap-3 mt-1.5 text-[10px] text-gray-500 font-mono">
+                      <div className="flex items-center gap-3 mt-1.5 text-[10px] text-gray-500 font-mono flex-wrap">
                         <span>
                           Tramo: <b>+{stop.distanceFromPreviousKm} km</b> (~{stop.estimatedMinutesFromPrevious} min)
                         </span>
@@ -444,7 +692,7 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
                     {/* Teléfono */}
                     {p.cliente_telefono && (
                       <a
-                        href={`tel:${p.cliente_telefono}`}
+                        href={`tel:${p.cliente_telefono.replace(/\D/g, '')}`}
                         className="p-2 rounded-xl bg-crema hover:bg-amber-100 text-chocolate-800 transition"
                         title="Llamar al cliente"
                       >
@@ -452,20 +700,32 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
                       </a>
                     )}
 
-                    {/* WhatsApp */}
-                    {p.cliente_telefono && (
-                      <a
-                        href={clientNotifyWaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
-                        title="Avisar por WhatsApp"
-                      >
-                        <MessageSquare className="w-4 h-4" />
-                      </a>
-                    )}
+                    {/* WhatsApp con enlace de rastreo */}
+                    <a
+                      href={clientNotifyWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                      title="Enviar enlace de rastreo en vivo por WhatsApp"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                    </a>
 
-                    {/* Navegar a esta parada en Google Maps */}
+                    {/* Copiar enlace de rastreo */}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyTracking(p)}
+                      className="p-2 rounded-xl bg-canvas hover:bg-crema border border-trigo-200 text-chocolate-700 transition cursor-pointer"
+                      title="Copiar enlace de rastreo público del cliente"
+                    >
+                      {copiedId === p.id ? (
+                        <Check className="w-4 h-4 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+
+                    {/* Navegar en Google Maps */}
                     <a
                       href={mapsUrl}
                       target="_blank"
@@ -474,7 +734,18 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
                       title="Navegar a esta parada con Google Maps"
                     >
                       <Navigation className="w-3.5 h-3.5" />
-                      <span>Ir</span>
+                      <span>Maps</span>
+                    </a>
+
+                    {/* Navegar en Waze */}
+                    <a
+                      href={wazeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition"
+                      title="Navegar a esta parada con Waze"
+                    >
+                      <span>Waze</span>
                     </a>
 
                     {/* Botón de Estado */}
@@ -518,7 +789,7 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-amber-800">
-            Estos pedidos tienen dirección escrita pero no cuentan con pin geográfico. Puedes hacer clic en "📍 Ubicar en Mapa" para posicionar su marcador y sumarlos a la ruta optimizada.
+            Estos pedidos tienen dirección escrita pero no cuentan con pin geográfico. Puedes hacer clic en "📍 Ubicar" para posicionar su marcador y sumarlos a la ruta optimizada.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">

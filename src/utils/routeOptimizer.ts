@@ -31,39 +31,133 @@ export interface OptimizedRouteResult {
 
 /**
  * Extrae coordenadas GPS de un pedido, buscando en latitud/longitud directas
- * o parseando enlaces oficiales de Google Maps y Waze.
+ * o parseando enlaces oficiales de Google Maps y Waze (incluyendo URLs codificadas).
  */
 export function extractCoordsFromPedido(pedido: Pedido): { lat: number; lng: number } | null {
+  const rawLat = Number((pedido as any).latitud);
+  const rawLng = Number((pedido as any).longitud);
   if (
-    typeof (pedido as any).latitud === 'number' &&
-    !isNaN((pedido as any).latitud) &&
-    typeof (pedido as any).longitud === 'number' &&
-    !isNaN((pedido as any).longitud) &&
-    (pedido as any).latitud !== 0
+    (pedido as any).latitud !== undefined &&
+    (pedido as any).latitud !== null &&
+    !isNaN(rawLat) &&
+    !isNaN(rawLng) &&
+    rawLat !== 0 &&
+    rawLng !== 0 &&
+    rawLat >= -90 &&
+    rawLat <= 90 &&
+    rawLng >= -180 &&
+    rawLng <= 180
   ) {
-    return { lat: (pedido as any).latitud, lng: (pedido as any).longitud };
+    return { lat: rawLat, lng: rawLng };
   }
 
-  if (pedido.maps_url && typeof pedido.maps_url === 'string') {
-    const url = pedido.maps_url;
+  const candidates = [pedido.maps_url, pedido.direccion_entrega].filter(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0
+  );
+
+  for (const raw of candidates) {
+    let text = raw.trim();
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      // mantener texto original si tiene secuencias % inválidas
+    }
+
     const match =
-      url.match(/q=(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-      url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-      url.match(/ll=(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-      url.match(/destination=(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-      url.match(/place\/(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-      url.match(/(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
+      text.match(/[?&](?:q|query|ll|destination|daddr)=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/i) ||
+      text.match(/@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/) ||
+      text.match(/place\/[^/]*?(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/i) ||
+      text.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/) ||
+      text.match(/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
 
     if (match) {
       const lat = parseFloat(match[1]);
       const lng = parseFloat(match[2]);
-      if (!isNaN(lat) && !isNaN(lng) && lat >= 17 && lat <= 20 && lng >= -72 && lng <= -68) {
+      if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
         return { lat, lng };
       }
     }
   }
 
   return null;
+}
+
+export interface RoadRouteGeometry {
+  coordinates: [number, number][]; // [lat, lng] para Leaflet
+  distanceKm: number | null;
+  durationMinutes: number | null;
+  isRoadGeometry: boolean;
+}
+
+/**
+ * Obtiene el trazado vial real por calles entre 2 o más puntos usando OSRM público.
+ * Si no hay conexión o la API no responde en 4.5s, devuelve la polilínea directa como respaldo.
+ */
+export async function fetchRoadRouteGeometry(
+  points: { lat: number; lng: number }[],
+  signal?: AbortSignal
+): Promise<RoadRouteGeometry> {
+  const fallbackCoords: [number, number][] = points.map((pt) => [pt.lat, pt.lng]);
+
+  if (points.length < 2) {
+    return {
+      coordinates: fallbackCoords,
+      distanceKm: null,
+      durationMinutes: null,
+      isRoadGeometry: false,
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 4500) : null;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const coordStr = points.map((pt) => `${pt.lng.toFixed(6)},${pt.lat.toFixed(6)}`).join(';');
+    const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (res.ok) {
+      const data = await res.json();
+      const route = data?.routes?.[0];
+      const rawCoords = route?.geometry?.coordinates;
+      if (Array.isArray(rawCoords) && rawCoords.length >= 2) {
+        const latLngCoords: [number, number][] = rawCoords.map((pair: [number, number]) => [
+          Number(pair[1]),
+          Number(pair[0]),
+        ]);
+        const distanceKm =
+          typeof route.distance === 'number' ? Math.round((route.distance / 1000) * 10) / 10 : null;
+        const durationMinutes =
+          typeof route.duration === 'number' ? Math.max(2, Math.round(route.duration / 60)) : null;
+        return {
+          coordinates: latLngCoords,
+          distanceKm,
+          durationMinutes,
+          isRoadGeometry: true,
+        };
+      }
+    }
+  } catch {
+    // Fallback silencioso a polilínea directa
+  } finally {
+    if (timeoutId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutId);
+    }
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  return {
+    coordinates: fallbackCoords,
+    distanceKm: null,
+    durationMinutes: null,
+    isRoadGeometry: false,
+  };
 }
 
 /**

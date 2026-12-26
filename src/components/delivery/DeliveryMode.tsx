@@ -1,6 +1,6 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Pedido, EstadoPedido } from '../../types';
+import { Pedido } from '../../types';
 import {
   Truck,
   MapPin,
@@ -28,11 +28,18 @@ import {
   Radio,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatDisplayTamano } from '../../utils/formatters';
-import { getGoogleMapsUrl, getWazeUrl, generateClientDeliveryNotificationUrl, calcularTarifaDeliveryEscalonada } from '../../utils/deliveryHelper';
+import {
+  getGoogleMapsUrl,
+  getWazeUrl,
+  generateClientDeliveryNotificationUrl,
+  buildPublicTrackingUrl,
+  calcularTarifaDeliveryEscalonada,
+} from '../../utils/deliveryHelper';
 import { CakeCareCard } from './CakeCareCard';
 import { LocationGoogleMapsModal } from '../quotes/LocationGoogleMapsModal';
 import { DeliveryRoutePlanner } from './DeliveryRoutePlanner';
 import { getSupabaseClient } from '../../utils/supabaseClient';
+import { saveDriverLiveLocationInSupabase, DriverLiveLocation } from '../../services/supabaseService';
 import { isPedidoSemanaActual } from '../../utils/orderHelper';
 import confetti from 'canvas-confetti';
 
@@ -43,8 +50,13 @@ export const DeliveryMode: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<'pedidos' | 'ruta'>('pedidos');
   const [isTransmittingGps, setIsTransmittingGps] = useState<boolean>(false);
-  const [gpsWatchId, setGpsWatchId] = useState<number | null>(null);
   const [currentCoords, setCurrentCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const gpsWatchIdRef = useRef<number | null>(null);
+  const liveChannelRef = useRef<any>(null);
+  const liveChannelSubscribedRef = useRef<boolean>(false);
+  const lastSupabasePersistRef = useRef<number>(0);
+  const enRutaIdsRef = useRef<number[]>([]);
+  const latestPayloadRef = useRef<DriverLiveLocation | null>(null);
 
   const [filter, setFilter] = useState<FilterType>('pendientes');
   const [onlyMine, setOnlyMine] = useState<boolean>(true);
@@ -65,8 +77,28 @@ export const DeliveryMode: React.FC = () => {
   });
 
   useEffect(() => {
+    enRutaIdsRef.current = enRutaIds;
     localStorage.setItem('delicias_delivery_en_ruta', JSON.stringify(enRutaIds));
-  }, [enRutaIds]);
+
+    // Si el GPS ya está activo y cambian los pedidos en ruta, actualizar inmediatamente
+    if (isTransmittingGps && latestPayloadRef.current) {
+      const updatedPayload: DriverLiveLocation = {
+        ...latestPayloadRef.current,
+        activePedidoIds: enRutaIds,
+        timestamp: Date.now(),
+        active: true,
+      };
+      latestPayloadRef.current = updatedPayload;
+      if (liveChannelRef.current && liveChannelSubscribedRef.current) {
+        liveChannelRef.current.send({
+          type: 'broadcast',
+          event: 'driver-location',
+          payload: updatedPayload,
+        });
+      }
+      void saveDriverLiveLocationInSupabase(updatedPayload);
+    }
+  }, [enRutaIds, isTransmittingGps]);
 
   // Lista base de pedidos con despacho o entrega a domicilio
   const deliveryPedidos = useMemo(() => {
@@ -155,48 +187,97 @@ export const DeliveryMode: React.FC = () => {
     return { pendientes, enCamino, entregados, historicos: historicosEntregasCount, total };
   }, [deliveryPedidos, enRutaIds, mostrarHistoricoEntregas, historicosEntregasCount]);
 
+  const publishDriverLocation = useCallback(
+    (payload: DriverLiveLocation, forcePersist = false) => {
+      latestPayloadRef.current = payload;
+
+      // 1. Broadcast en tiempo real sobre el canal suscrito
+      try {
+        if (liveChannelRef.current && liveChannelSubscribedRef.current) {
+          liveChannelRef.current.send({
+            type: 'broadcast',
+            event: 'driver-location',
+            payload,
+          });
+        }
+      } catch (_) {}
+
+      // 2. Respaldo en localStorage del mismo dispositivo
+      try {
+        localStorage.setItem('delicias_driver_live_coords', JSON.stringify(payload));
+      } catch (_) {}
+
+      // 3. Persistencia en Supabase (inmediata o cada 6 segundos) para clientes que abran el enlace después
+      const now = Date.now();
+      if (forcePersist || now - lastSupabasePersistRef.current >= 6000) {
+        lastSupabasePersistRef.current = now;
+        void saveDriverLiveLocationInSupabase(payload);
+      }
+    },
+    []
+  );
+
   // Transmisión de ubicación GPS en tiempo real para los clientes
-  const startGpsTransmission = () => {
+  const startGpsTransmission = (extraPedidoId?: number) => {
     if (typeof window === 'undefined' || !navigator.geolocation) {
       showToast('error', 'GPS no disponible', 'Tu navegador o dispositivo no soporta geolocalización GPS.');
       return;
     }
 
+    const activeIds = extraPedidoId
+      ? Array.from(new Set([...enRutaIdsRef.current, extraPedidoId]))
+      : enRutaIdsRef.current;
+
+    // Suscribir un único canal Realtime para broadcast
+    const client = getSupabaseClient();
+    if (client && !liveChannelRef.current) {
+      const channel = client.channel('delicias-live-tracking', {
+        config: { broadcast: { self: false } },
+      });
+      liveChannelRef.current = channel;
+      channel.subscribe((status: string) => {
+        liveChannelSubscribedRef.current = status === 'SUBSCRIBED';
+        if (status === 'SUBSCRIBED' && latestPayloadRef.current) {
+          channel.send({
+            type: 'broadcast',
+            event: 'driver-location',
+            payload: latestPayloadRef.current,
+          });
+        }
+      });
+    }
+
+    if (gpsWatchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      gpsWatchIdRef.current = null;
+    }
+
     setIsTransmittingGps(true);
+    let isFirstFix = true;
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setCurrentCoords(coords);
 
-        // Emitir coordenadas vía WebSockets Realtime a clientes que rastrean su pedido
-        try {
-          const client = getSupabaseClient();
-          if (client) {
-            const liveChannel = client.channel('delicias-live-tracking');
-            liveChannel.send({
-              type: 'broadcast',
-              event: 'driver-location',
-              payload: {
-                driverId: currentUser?.id,
-                driverName: currentUser?.nombre_completo || currentUser?.username || 'Repartidor Delicias',
-                lat: coords.lat,
-                lng: coords.lng,
-                heading: pos.coords.heading,
-                speed: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : null,
-                timestamp: Date.now(),
-              },
-            });
-          }
+        const speedKmh =
+          typeof pos.coords.speed === 'number' && !isNaN(pos.coords.speed) && pos.coords.speed >= 0
+            ? Math.round(pos.coords.speed * 3.6)
+            : null;
 
-          localStorage.setItem(
-            'delicias_driver_live_coords',
-            JSON.stringify({
-              ...coords,
-              timestamp: Date.now(),
-              driverName: currentUser?.nombre_completo || currentUser?.username || 'Repartidor Delicias',
-            })
-          );
-        } catch (_) {}
+        const payload: DriverLiveLocation = {
+          driverId: currentUser?.id,
+          driverName: currentUser?.nombre_completo || currentUser?.username || 'Repartidor Delicias',
+          lat: coords.lat,
+          lng: coords.lng,
+          heading: pos.coords.heading ?? null,
+          speedKmh,
+          timestamp: Date.now(),
+          activePedidoIds: enRutaIdsRef.current.length > 0 ? enRutaIdsRef.current : activeIds,
+          active: true,
+        };
+
+        publishDriverLocation(payload, isFirstFix);
+        isFirstFix = false;
       },
       (err) => {
         console.warn('Aviso de GPS:', err.message);
@@ -208,14 +289,28 @@ export const DeliveryMode: React.FC = () => {
       }
     );
 
-    setGpsWatchId(id);
-    showToast('success', '📡 GPS en Vivo Activado', 'Tus clientes ahora pueden ver tu trayecto en el mapa en tiempo real.');
+    gpsWatchIdRef.current = id;
+    showToast('success', '📡 GPS en Vivo Activado', 'Tus clientes ahora pueden ver tu ruta y ubicación en el mapa en tiempo real.');
   };
 
   const stopGpsTransmission = () => {
-    if (gpsWatchId !== null && typeof window !== 'undefined' && navigator.geolocation) {
-      navigator.geolocation.clearWatch(gpsWatchId);
-      setGpsWatchId(null);
+    if (gpsWatchIdRef.current !== null && typeof window !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      gpsWatchIdRef.current = null;
+    }
+    if (latestPayloadRef.current) {
+      const inactivePayload: DriverLiveLocation = {
+        ...latestPayloadRef.current,
+        active: false,
+        timestamp: Date.now(),
+      };
+      void saveDriverLiveLocationInSupabase(inactivePayload);
+    }
+    const client = getSupabaseClient();
+    if (client && liveChannelRef.current) {
+      client.removeChannel(liveChannelRef.current);
+      liveChannelRef.current = null;
+      liveChannelSubscribedRef.current = false;
     }
     setIsTransmittingGps(false);
     showToast('info', 'GPS en Vivo Pausado', 'Se detuvo la transmisión de coordenadas a los clientes.');
@@ -223,23 +318,32 @@ export const DeliveryMode: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      if (gpsWatchId !== null && typeof window !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(gpsWatchId);
+      if (gpsWatchIdRef.current !== null && typeof window !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+      const client = getSupabaseClient();
+      if (client && liveChannelRef.current) {
+        client.removeChannel(liveChannelRef.current);
+        liveChannelRef.current = null;
+        liveChannelSubscribedRef.current = false;
       }
     };
-  }, [gpsWatchId]);
+  }, []);
 
   // Manejador para marcar "Salir a Entregar"
   const handleIniciarRuta = (pedido: Pedido) => {
     if (!enRutaIds.includes(pedido.id)) {
-      setEnRutaIds((prev) => [...prev, pedido.id]);
+      const updatedIds = [...enRutaIds, pedido.id];
+      enRutaIdsRef.current = updatedIds;
+      setEnRutaIds(updatedIds);
     }
-    // Si el pedido no estaba en listo, actualizar estado a listo para que cocina sepa que salió
+    // Si el pedido no estaba en listo, actualizar estado a listo para que cocina y el cliente vean que salió
     if (pedido.estado === 'confirmado' || pedido.estado === 'en_produccion') {
       pedidos.cambiarEstadoPedido(pedido.id, 'listo');
     }
     if (!isTransmittingGps) {
-      startGpsTransmission();
+      startGpsTransmission(pedido.id);
     }
     showToast('info', '¡Ruta Iniciada!', `Vas en camino a entregar el pedido #${pedido.numero_factura}.`);
   };
@@ -341,7 +445,7 @@ export const DeliveryMode: React.FC = () => {
             {/* Botón de Transmisión GPS en Vivo (WebSockets Broadcast a Clientes) */}
             <button
               type="button"
-              onClick={isTransmittingGps ? stopGpsTransmission : startGpsTransmission}
+              onClick={() => (isTransmittingGps ? stopGpsTransmission() : startGpsTransmission())}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer ${
                 isTransmittingGps
                   ? 'bg-emerald-600 text-white shadow-emerald-600/25 ring-2 ring-emerald-300'
@@ -458,10 +562,11 @@ export const DeliveryMode: React.FC = () => {
         </div>
       </div>
 
-      {/* VISTA 1: PLANIFICADOR DE RUTA ÓPTIMA CON GOOGLE MAPS Y ALGORITMO 2-OPT (SORA) */}
+      {/* VISTA 1: PLANIFICADOR DE RUTA ÓPTIMA CON MAPA INTERACTIVO Y ALGORITMO 2-OPT */}
       {viewMode === 'ruta' ? (
         <DeliveryRoutePlanner
           pedidos={deliveryPedidos.filter((p) => p.estado !== 'entregado')}
+          liveDriverCoords={currentCoords}
           onMarkAsDelivered={handleConfirmarEntrega}
           onStartRoute={(id) => {
             const p = deliveryPedidos.find((item) => item.id === id);
@@ -628,15 +733,7 @@ export const DeliveryMode: React.FC = () => {
                 ? p.maps_url
                 : getGoogleMapsUrl(p.direccion_entrega || '', p.punto_referencia, p.maps_url);
 
-            let wazeUrl = getWazeUrl(p.direccion_entrega || '');
-            if (p.maps_url) {
-              const coordsMatch =
-                p.maps_url.match(/q=(-?\d+\.\d+),(-?\d+\.\d+)/) ||
-                p.maps_url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-              if (coordsMatch) {
-                wazeUrl = `https://waze.com/ul?ll=${coordsMatch[1]},${coordsMatch[2]}&navigate=yes`;
-              }
-            }
+            const wazeUrl = getWazeUrl(p.direccion_entrega || '', p.maps_url);
             const clientNotifyWaUrl = generateClientDeliveryNotificationUrl(p);
 
             return (
@@ -736,7 +833,7 @@ export const DeliveryMode: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        const trackingUrl = `${window.location.origin}/?rastreo=${encodeURIComponent(p.numero_factura)}`;
+                        const trackingUrl = buildPublicTrackingUrl(p);
                         navigator.clipboard.writeText(trackingUrl);
                         showToast('success', 'Enlace Copiado', 'Enlace de rastreo público copiado al portapapeles.');
                       }}

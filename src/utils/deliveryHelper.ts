@@ -1,4 +1,29 @@
 import { Pedido, ZonaDelivery } from '../types';
+import { buildWhatsAppUrl } from './whatsappHelper';
+import { extractCoordsFromPedido } from './routeOptimizer';
+
+const PRODUCTION_APP_ORIGIN = 'https://delicias-del-valle.vercel.app';
+
+/**
+ * Genera el enlace público de seguimiento en vivo para un pedido.
+ * Incluye tanto el código de factura como el ID numérico (`pid`) para garantizar
+ * la búsqueda en Supabase incluso si la factura tiene numeración antigua o normalizada.
+ */
+export const buildPublicTrackingUrl = (pedido: Pick<Pedido, 'id' | 'numero_factura'>): string => {
+  let trackingBase = PRODUCTION_APP_ORIGIN;
+  if (typeof window !== 'undefined' && window.location.origin) {
+    const origin = window.location.origin;
+    const isLocal =
+      origin.includes('localhost') ||
+      origin.includes('127.0.0.1') ||
+      origin.startsWith('http://192.168.') ||
+      origin.startsWith('http://10.');
+    trackingBase = isLocal ? PRODUCTION_APP_ORIGIN : origin;
+  }
+  const ref = pedido.numero_factura?.trim() || String(pedido.id);
+  const pidParam = pedido.id ? `&pid=${encodeURIComponent(String(pedido.id))}` : '';
+  return `${trackingBase}/?rastreo=${encodeURIComponent(ref)}${pidParam}`;
+};
 
 /**
  * Genera el enlace directo a Google Maps para navegación
@@ -15,7 +40,13 @@ export const getGoogleMapsUrl = (direccion: string, referencia?: string, explici
 /**
  * Genera el enlace directo a Waze para navegación GPS en tiempo real
  */
-export const getWazeUrl = (direccion: string): string => {
+export const getWazeUrl = (direccion: string, explicitMapsUrl?: string): string => {
+  if (explicitMapsUrl) {
+    const coords = extractCoordsFromPedido({ maps_url: explicitMapsUrl } as Pedido);
+    if (coords) {
+      return `https://waze.com/ul?ll=${coords.lat},${coords.lng}&navigate=yes`;
+    }
+  }
   if (!direccion) return 'https://waze.com';
   const query = `${direccion}, República Dominicana`;
   return `https://waze.com/ul?q=${encodeURIComponent(query)}&navigate=yes`;
@@ -108,7 +139,7 @@ export const generateDriverWhatsAppMessage = (
   const totalCobrar = totalCobrarNum.toLocaleString('es-DO', { minimumFractionDigits: 2 });
   
   const mapsUrl = getGoogleMapsUrl(pedido.direccion_entrega || '', pedido.punto_referencia, pedido.maps_url);
-  const wazeUrl = getWazeUrl(pedido.direccion_entrega || '');
+  const wazeUrl = getWazeUrl(pedido.direccion_entrega || '', pedido.maps_url);
 
   const subtotalPedido = Number(pedido.subtotal ?? 0);
   const infoEscala = calcularTarifaDeliveryEscalonada(0, subtotalPedido);
@@ -140,16 +171,13 @@ export const generateDriverWhatsAppMessage = (
   ].filter(Boolean);
 
   const fullText = lines.join('\n');
-  return phoneClean
-    ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(fullText)}`
-    : `https://wa.me/?text=${encodeURIComponent(fullText)}`;
+  return buildWhatsAppUrl(phoneClean, fullText);
 };
 
 /**
- * Genera el enlace wa.me para que el chofer notifique al cliente que va en camino con su pedido
+ * Genera el enlace de WhatsApp para que el chofer notifique al cliente que va en camino con su pedido
  */
 export const generateClientDeliveryNotificationUrl = (pedido: Pedido): string => {
-  const phoneClean = (pedido.cliente_telefono || '').replace(/\D/g, '');
   const clienteNombre = pedido.cliente_nombre || 'Estimado/a cliente';
   const factura = pedido.numero_factura || `Orden #${pedido.id}`;
 
@@ -159,32 +187,29 @@ export const generateClientDeliveryNotificationUrl = (pedido: Pedido): string =>
 
   let mensajeCobro = '';
   if (totalCobrarNum > 0) {
-    mensajeCobro = `💵 *Monto a pagar al recibir:* RD$ ${totalCobrarNum.toLocaleString('es-DO', { minimumFractionDigits: 2 })} en efectivo.`;
+    mensajeCobro = `• *Monto a pagar al recibir:* RD$ ${totalCobrarNum.toLocaleString('es-DO', { minimumFractionDigits: 2 })} en efectivo.`;
   } else {
     mensajeCobro = `✅ *Tu pedido se encuentra pagado al 100%.*`;
   }
 
-  const trackingBase = typeof window !== 'undefined' ? window.location.origin : 'https://deliciasdelvalle.com';
-  const trackingUrl = `${trackingBase}/?rastreo=${encodeURIComponent(pedido.numero_factura || String(pedido.id))}`;
+  const trackingUrl = buildPublicTrackingUrl(pedido);
 
   const lines = [
-    `🛵 *¡HOLA ${clienteNombre.toUpperCase()}!* 🎂`,
+    `✨ *¡HOLA ${clienteNombre.toUpperCase()}!*`,
     `Te saluda tu repartidor de *Delicias del Valle*.`,
     ``,
     `Estoy *en camino* con tu pedido (*${factura}*).`,
-    `📍 Dirección: ${pedido.direccion_entrega || 'Dirección acordada'}`,
+    `• *Dirección:* ${pedido.direccion_entrega || 'Dirección acordada'}`,
     mensajeCobro,
     ``,
-    `📲 *Sigue mi ubicación en vivo en el mapa:*`,
+    `➡️ *Sigue la ruta de entrega en vivo en el mapa:*`,
     `${trackingUrl}`,
     ``,
     `Estaré llegando en breve. Por favor estar atento/a para recibir tu pastel artesanal bien frío y seguro. ¡Gracias! ✨`,
   ];
 
   const fullText = lines.join('\n');
-  return phoneClean
-    ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(fullText)}`
-    : `https://wa.me/?text=${encodeURIComponent(fullText)}`;
+  return buildWhatsAppUrl(pedido.cliente_telefono || '', fullText);
 };
 
 export interface ParsedWhatsAppAddress {

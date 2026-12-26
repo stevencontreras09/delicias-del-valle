@@ -53,16 +53,22 @@ export const App: React.FC = () => {
     (typeof window !== 'undefined' && window.location.pathname.startsWith('/rastreo/')
       ? window.location.pathname.replace('/rastreo/', '')
       : null);
+  const pedidoIdParam = searchParams?.get('pid');
 
-  if (rastreoQuery) {
+  if (rastreoQuery || pedidoIdParam) {
     return (
       <PublicOrderTrackingPage
-        orderQuery={rastreoQuery}
-        onBackToApp={() => {
-          if (typeof window !== 'undefined') {
-            window.location.search = '';
-          }
-        }}
+        orderQuery={rastreoQuery || pedidoIdParam || ''}
+        pedidoIdParam={pedidoIdParam}
+        onBackToApp={
+          currentUser
+            ? () => {
+                if (typeof window !== 'undefined') {
+                  window.location.href = '/';
+                }
+              }
+            : undefined
+        }
       />
     );
   }
