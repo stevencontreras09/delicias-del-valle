@@ -873,6 +873,7 @@ export const DeliveryMode: React.FC = () => {
               ? calcularTarifaPorDistancia({
                   clientCoords: pedidoCoords,
                   workshopCoords: workshopLocation,
+                  direccionEntrega: p.direccion_entrega,
                   subtotalPedido: Number(p.subtotal || 0),
                   config: pricingConfig,
                 })
@@ -1156,6 +1157,7 @@ export const DeliveryMode: React.FC = () => {
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-slate-700 font-mono font-bold">
                           Ref. flete por km: {formatCurrency(distanceEstimate.precioRecomendado)}
+                          {distanceEstimate.topeAplicado ? ' (Tope SD)' : ''}
                         </span>
                       </div>
                     )}

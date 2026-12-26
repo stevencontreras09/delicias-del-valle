@@ -160,12 +160,13 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
     return calcularTarifaPorDistancia({
       clientCoords: coords,
       workshopCoords: workshop,
+      direccionEntrega: inputDireccion,
       subtotalPedido,
       roadDistanceKm: roadMetrics?.km ?? null,
       roadMinutes: roadMetrics?.minutes ?? null,
       config: pricingConfig,
     });
-  }, [hideDistanceEstimate, coords, workshop, subtotalPedido, roadMetrics, pricingConfig]);
+  }, [hideDistanceEstimate, coords, workshop, inputDireccion, subtotalPedido, roadMetrics, pricingConfig]);
 
   const handleCopyLink = () => {
     const url = inputMapsUrl || `https://www.google.com/maps?q=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
@@ -247,11 +248,16 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
                 </span>
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] text-chocolate-600 font-semibold">Flete sugerido:</span>
               <span className="px-2.5 py-0.5 rounded-full bg-frambuesa-600 text-white font-mono font-black text-xs shadow-2xs">
                 {formatCurrency(liveDistanceEstimate.precioRecomendado)}
               </span>
+              {liveDistanceEstimate.topeAplicado && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-extrabold">
+                  Tope Sto. Dgo.
+                </span>
+              )}
             </div>
           </div>
         )}

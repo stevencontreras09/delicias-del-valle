@@ -13,11 +13,12 @@ export const DELICIAS_WORKSHOP_WHATSAPP_PHONE = '18495229264';
 export const DELIVERY_PRICING_STORAGE_KEY = 'delicias_delivery_pricing_config';
 
 export interface DeliveryPricingConfig {
-  tarifaBase: number;      // Tarifa mínima de salida (ej. RD$ 150)
-  kmIncluidos: number;     // Kilómetros cubiertos por la tarifa base (ej. 2 km)
-  precioPorKm: number;     // Costo por cada km adicional (ej. RD$ 35/km)
-  redondeoMultiplo: number; // Redondeo amigable (ej. RD$ 25)
-  tarifaMinima: number;    // Piso mínimo garantizado (ej. RD$ 150)
+  tarifaBase: number;                // Tarifa mínima de salida (ej. RD$ 150)
+  kmIncluidos: number;               // Kilómetros cubiertos por la tarifa base (ej. 2 km)
+  precioPorKm: number;               // Costo por cada km adicional (ej. RD$ 35/km)
+  redondeoMultiplo: number;          // Redondeo amigable (ej. RD$ 25)
+  tarifaMinima: number;              // Piso mínimo garantizado (ej. RD$ 150)
+  tarifaMaximaSantoDomingo: number;  // Tope máximo únicamente para Santo Domingo (ej. RD$ 500)
   updatedAt?: string;
 }
 
@@ -27,6 +28,7 @@ export const DEFAULT_DELIVERY_PRICING_CONFIG: DeliveryPricingConfig = {
   precioPorKm: 35,
   redondeoMultiplo: 25,
   tarifaMinima: 150,
+  tarifaMaximaSantoDomingo: 500,
 };
 
 export function getSavedDeliveryPricingConfig(): DeliveryPricingConfig {
@@ -41,6 +43,10 @@ export function getSavedDeliveryPricingConfig(): DeliveryPricingConfig {
         precioPorKm: Math.max(0, Number(p.precioPorKm ?? DEFAULT_DELIVERY_PRICING_CONFIG.precioPorKm)),
         redondeoMultiplo: Math.max(1, Number(p.redondeoMultiplo ?? DEFAULT_DELIVERY_PRICING_CONFIG.redondeoMultiplo)),
         tarifaMinima: Math.max(0, Number(p.tarifaMinima ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMinima)),
+        tarifaMaximaSantoDomingo: Math.max(
+          0,
+          Number(p.tarifaMaximaSantoDomingo ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMaximaSantoDomingo)
+        ),
         updatedAt: p.updatedAt,
       };
     }
@@ -55,6 +61,38 @@ export function cacheDeliveryPricingConfig(config: DeliveryPricingConfig): void 
   } catch {}
 }
 
+/**
+ * Determina si una ubicación pertenece al Gran Santo Domingo (Distrito Nacional,
+ * Santo Domingo Este, Norte, Oeste y Los Alcarrizos) usando límites geográficos precisos.
+ */
+export function isWithinSantoDomingoArea(
+  coords?: { lat: number; lng: number } | null,
+  direccion?: string
+): boolean {
+  if (coords && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
+    const inMetroBox =
+      coords.lat >= 18.40 &&
+      coords.lat <= 18.60 &&
+      coords.lng >= -70.06 &&
+      coords.lng <= -69.72;
+    return inMetroBox;
+  }
+
+  if (direccion && direccion.trim()) {
+    const normalized = direccion
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    return (
+      normalized.includes('santo domingo') ||
+      normalized.includes('distrito nacional') ||
+      /\bd\.?\s*n\.?\b/.test(normalized)
+    );
+  }
+
+  return false;
+}
+
 export interface DistanceDeliveryEstimate {
   distanceKm: number;
   estimatedMinutes: number;
@@ -64,17 +102,23 @@ export interface DistanceDeliveryEstimate {
   recargoVolumen: number;
   precioRecomendado: number;
   precioSoloDistancia: number;
+  precioSinTope: number;
+  esSantoDomingo: boolean;
+  topeAplicado: boolean;
+  topeMaximoMonto: number | null;
   escalaVolumen: RecargoDeliveryEscalonado;
   configUsada: DeliveryPricingConfig;
 }
 
 /**
  * Calcula el precio estimado de delivery según la distancia en kilómetros entre el Taller y el Cliente,
- * combinando la tarifa base + km adicionales y opcionalmente el recargo de cuidado/volumen del pedido.
+ * combinando la tarifa base + km adicionales y el recargo de cuidado/volumen del pedido.
+ * En Santo Domingo aplica automáticamente el límite máximo configurado (RD$ 500 por defecto).
  */
 export function calcularTarifaPorDistancia(params: {
   clientCoords: { lat: number; lng: number };
   workshopCoords?: Pick<WorkshopLocation, 'lat' | 'lng'>;
+  direccionEntrega?: string;
   subtotalPedido?: number;
   roadDistanceKm?: number | null;
   roadMinutes?: number | null;
@@ -106,12 +150,21 @@ export function calcularTarifaPorDistancia(params: {
   const kmExtra = Math.max(0, Math.round((distanceKm - cfg.kmIncluidos) * 10) / 10);
   const rawDistanceCost = Math.max(cfg.tarifaMinima, cfg.tarifaBase + kmExtra * cfg.precioPorKm);
   const step = Math.max(1, cfg.redondeoMultiplo || 25);
-  const precioSoloDistancia = Math.max(cfg.tarifaMinima, Math.round(rawDistanceCost / step) * step);
+  const rawPrecioSoloDistancia = Math.max(cfg.tarifaMinima, Math.round(rawDistanceCost / step) * step);
 
   const escalaVolumen = calcularTarifaDeliveryEscalonada(
-    precioSoloDistancia,
+    rawPrecioSoloDistancia,
     Number(params.subtotalPedido || 0)
   );
+
+  const esSantoDomingo = isWithinSantoDomingoArea(params.clientCoords, params.direccionEntrega);
+  const maxSD = Number(cfg.tarifaMaximaSantoDomingo ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMaximaSantoDomingo);
+  const precioSinTope = escalaVolumen.tarifaTotalSugerida;
+
+  const shouldCap = esSantoDomingo && maxSD > 0;
+  const precioSoloDistancia = shouldCap ? Math.min(rawPrecioSoloDistancia, maxSD) : rawPrecioSoloDistancia;
+  const precioRecomendado = shouldCap ? Math.min(precioSinTope, maxSD) : precioSinTope;
+  const topeAplicado = shouldCap && precioSinTope > maxSD;
 
   return {
     distanceKm,
@@ -121,7 +174,11 @@ export function calcularTarifaPorDistancia(params: {
     tarifaBaseDistancia: precioSoloDistancia,
     recargoVolumen: escalaVolumen.recargoMonto,
     precioSoloDistancia,
-    precioRecomendado: escalaVolumen.tarifaTotalSugerida,
+    precioRecomendado,
+    precioSinTope,
+    esSantoDomingo,
+    topeAplicado,
+    topeMaximoMonto: shouldCap ? maxSD : null,
     escalaVolumen,
     configUsada: cfg,
   };

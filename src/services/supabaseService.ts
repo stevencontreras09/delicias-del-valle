@@ -3199,6 +3199,10 @@ export async function fetchDeliveryPricingConfigFromSupabase(): Promise<Delivery
           0,
           Number(v.tarifaMinima ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMinima)
         ),
+        tarifaMaximaSantoDomingo: Math.max(
+          0,
+          Number(v.tarifaMaximaSantoDomingo ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMaximaSantoDomingo)
+        ),
         updatedAt: v.updatedAt,
       };
       cacheDeliveryPricingConfig(resolved);
@@ -3220,6 +3224,10 @@ export async function saveDeliveryPricingConfigInSupabase(
     precioPorKm: Math.max(0, Number(config.precioPorKm) || 0),
     redondeoMultiplo: Math.max(1, Number(config.redondeoMultiplo) || 25),
     tarifaMinima: Math.max(0, Number(config.tarifaMinima) || 0),
+    tarifaMaximaSantoDomingo: Math.max(
+      0,
+      Number(config.tarifaMaximaSantoDomingo ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMaximaSantoDomingo)
+    ),
     updatedAt: new Date().toISOString(),
   };
 

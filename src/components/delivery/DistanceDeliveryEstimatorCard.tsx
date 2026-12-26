@@ -62,6 +62,7 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
   const [draftKmIncluidos, setDraftKmIncluidos] = useState(String(pricingConfig.kmIncluidos));
   const [draftPrecioKm, setDraftPrecioKm] = useState(String(pricingConfig.precioPorKm));
   const [draftRedondeo, setDraftRedondeo] = useState(String(pricingConfig.redondeoMultiplo));
+  const [draftMaxSD, setDraftMaxSD] = useState(String(pricingConfig.tarifaMaximaSantoDomingo));
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [savedConfigFeedback, setSavedConfigFeedback] = useState(false);
 
@@ -80,6 +81,7 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
         setDraftKmIncluidos(String(cfg.kmIncluidos));
         setDraftPrecioKm(String(cfg.precioPorKm));
         setDraftRedondeo(String(cfg.redondeoMultiplo));
+        setDraftMaxSD(String(cfg.tarifaMaximaSantoDomingo));
       }
     });
     return () => {
@@ -133,12 +135,13 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
     return calcularTarifaPorDistancia({
       clientCoords,
       workshopCoords: workshop,
+      direccionEntrega,
       subtotalPedido,
       roadDistanceKm: roadMetrics?.km ?? null,
       roadMinutes: roadMetrics?.minutes ?? null,
       config: pricingConfig,
     });
-  }, [clientCoords, workshop, subtotalPedido, roadMetrics, pricingConfig]);
+  }, [clientCoords, workshop, direccionEntrega, subtotalPedido, roadMetrics, pricingConfig]);
 
   const handleSaveConfig = async () => {
     setIsSavingConfig(true);
@@ -148,6 +151,7 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
       precioPorKm: Math.max(0, parseFloat(draftPrecioKm) || 0),
       redondeoMultiplo: Math.max(1, parseInt(draftRedondeo, 10) || 25),
       tarifaMinima: Math.max(0, parseFloat(draftBase) || 0),
+      tarifaMaximaSantoDomingo: Math.max(0, parseFloat(draftMaxSD) || 0),
     };
     await saveDeliveryPricingConfigInSupabase(nextConfig);
     setPricingConfig(nextConfig);
@@ -181,8 +185,11 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
               Precio Recomendado por Distancia (Taller → Cliente)
             </span>
             <span className="text-[10px] text-chocolate-600 block">
-              Tarifa actual: Base {formatCurrency(pricingConfig.tarifaBase)} ({pricingConfig.kmIncluidos} km incl.) +{' '}
-              {formatCurrency(pricingConfig.precioPorKm)}/km extra
+              Base {formatCurrency(pricingConfig.tarifaBase)} ({pricingConfig.kmIncluidos} km incl.) +{' '}
+              {formatCurrency(pricingConfig.precioPorKm)}/km
+              {pricingConfig.tarifaMaximaSantoDomingo > 0 && (
+                <> • Máx. Santo Domingo: <b>{formatCurrency(pricingConfig.tarifaMaximaSantoDomingo)}</b></>
+              )}
             </span>
           </div>
         </div>
@@ -204,7 +211,7 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
           <p className="text-[10px] font-bold text-chocolate-700">
             Personaliza la fórmula de envío por distancia (se guarda para todo el sistema):
           </p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
             <div>
               <label className="block font-bold text-chocolate-700 mb-0.5">Base (RD$)</label>
               <input
@@ -228,7 +235,7 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
               />
             </div>
             <div>
-              <label className="block font-bold text-chocolate-700 mb-0.5">RD$ por km extra</label>
+              <label className="block font-bold text-chocolate-700 mb-0.5">RD$ / km extra</label>
               <input
                 type="number"
                 min="0"
@@ -239,7 +246,19 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
               />
             </div>
             <div>
-              <label className="block font-bold text-chocolate-700 mb-0.5">Redondeo (RD$)</label>
+              <label className="block font-bold text-chocolate-700 mb-0.5">Tope Sto. Dgo.</label>
+              <input
+                type="number"
+                min="0"
+                step="25"
+                value={draftMaxSD}
+                onChange={(e) => setDraftMaxSD(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50/50 font-mono font-bold text-emerald-900 text-xs"
+                title="Monto máximo de envío únicamente dentro de Santo Domingo (0 = sin tope)"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-chocolate-700 mb-0.5">Redondeo</label>
               <select
                 value={draftRedondeo}
                 onChange={(e) => setDraftRedondeo(e.target.value)}
@@ -299,6 +318,16 @@ export const DistanceDeliveryEstimatorCard: React.FC<DistanceDeliveryEstimatorCa
                 <strong className="text-frambuesa-600 text-xs">
                   {formatCurrency(estimate.precioRecomendado)}
                 </strong>
+                {estimate.topeAplicado && (
+                  <span className="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-extrabold">
+                    Tope Sto. Dgo. aplicado (antes {formatCurrency(estimate.precioSinTope)})
+                  </span>
+                )}
+                {!estimate.esSantoDomingo && (
+                  <span className="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
+                    Fuera de Sto. Dgo. (sin tope)
+                  </span>
+                )}
               </p>
             </div>
 
