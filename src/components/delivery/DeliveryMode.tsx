@@ -41,7 +41,15 @@ import {
   generateOrderDeliveryPin,
   buildPublicTrackingUrl,
   calcularTarifaDeliveryEscalonada,
+  calcularTarifaPorDistancia,
+  DeliveryPricingConfig,
+  getSavedDeliveryPricingConfig,
 } from '../../utils/deliveryHelper';
+import {
+  extractCoordsFromPedido,
+  getSavedWorkshopCoords,
+  WorkshopLocation,
+} from '../../utils/routeOptimizer';
 import { CakeCareCard } from './CakeCareCard';
 import { LocationGoogleMapsModal } from '../quotes/LocationGoogleMapsModal';
 import { DeliveryRoutePlanner } from './DeliveryRoutePlanner';
@@ -53,6 +61,8 @@ import {
   fetchAllDeliveryMetaFromSupabase,
   saveOrderDeliveryMetaInSupabase,
   uploadDeliveryPhotoToSupabase,
+  fetchWorkshopLocationFromSupabase,
+  fetchDeliveryPricingConfigFromSupabase,
 } from '../../services/supabaseService';
 import { isPedidoSemanaActual } from '../../utils/orderHelper';
 import confetti from 'canvas-confetti';
@@ -82,17 +92,30 @@ export const DeliveryMode: React.FC = () => {
 
   // Metadata de verificación (fotos de pastel en salida/entrega y PIN de entrega segura)
   const [deliveryMetaMap, setDeliveryMetaMap] = useState<Record<string, OrderDeliveryTrackingMeta>>({});
+  const [workshopLocation, setWorkshopLocation] = useState<WorkshopLocation>(() =>
+    getSavedWorkshopCoords()
+  );
+  const [pricingConfig, setPricingConfig] = useState<DeliveryPricingConfig>(() =>
+    getSavedDeliveryPricingConfig()
+  );
   const [uploadingPhotoKey, setUploadingPhotoKey] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState<string>('');
   const [previewPhotoModal, setPreviewPhotoModal] = useState<{ url: string; title: string } | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const pendingPhotoTargetRef = useRef<{ pedidoId: number; tipo: 'salida' | 'entrega' } | null>(null);
 
-  // Cargar fotos y verificaciones PIN desde Supabase
+  // Cargar fotos, verificaciones PIN, ubicación del taller y tarifas/km desde Supabase
   useEffect(() => {
     let active = true;
-    fetchAllDeliveryMetaFromSupabase().then((meta) => {
-      if (active) setDeliveryMetaMap(meta);
+    Promise.all([
+      fetchAllDeliveryMetaFromSupabase(),
+      fetchWorkshopLocationFromSupabase(),
+      fetchDeliveryPricingConfigFromSupabase(),
+    ]).then(([meta, ws, cfg]) => {
+      if (!active) return;
+      setDeliveryMetaMap(meta);
+      if (ws) setWorkshopLocation(ws);
+      if (cfg) setPricingConfig(cfg);
     });
     return () => {
       active = false;
@@ -845,6 +868,15 @@ export const DeliveryMode: React.FC = () => {
             const orderMeta = deliveryMetaMap[String(p.id)];
             const isUploadingSalida = uploadingPhotoKey === `${p.id}-salida`;
             const isUploadingEntrega = uploadingPhotoKey === `${p.id}-entrega`;
+            const pedidoCoords = extractCoordsFromPedido(p);
+            const distanceEstimate = pedidoCoords
+              ? calcularTarifaPorDistancia({
+                  clientCoords: pedidoCoords,
+                  workshopCoords: workshopLocation,
+                  subtotalPedido: Number(p.subtotal || 0),
+                  config: pricingConfig,
+                })
+              : null;
 
             return (
               <div
@@ -1110,6 +1142,20 @@ export const DeliveryMode: React.FC = () => {
                         <span>Zona:</span>
                         <span className="text-slate-200 font-semibold">
                           {zonasDelivery.find((z) => z.id === p.zona_delivery_id)?.nombre || 'Zona asignada'}
+                        </span>
+                      </div>
+                    )}
+
+                    {distanceEstimate && (
+                      <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-sky-300 font-bold flex items-center gap-1">
+                          <Route className="w-3.5 h-3.5" />
+                          <span>
+                            {distanceEstimate.distanceKm} km desde el taller (~{distanceEstimate.estimatedMinutes} min)
+                          </span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-800 text-amber-300 border border-slate-700 font-mono font-bold">
+                          Ref. flete por km: {formatCurrency(distanceEstimate.precioRecomendado)}
                         </span>
                       </div>
                     )}
@@ -1497,6 +1543,7 @@ export const DeliveryMode: React.FC = () => {
           mapsUrl={mapModalPedido.maps_url}
           zonaNombre={zonasDelivery.find((z) => z.id === mapModalPedido.zona_delivery_id)?.nombre}
           clienteNombre={mapModalPedido.cliente_nombre}
+          subtotalPedido={Number(mapModalPedido.subtotal || 0)}
           onSave={(data) => {
             pedidos.updatePedido(mapModalPedido.id, {
               direccion_entrega: data.direccion,

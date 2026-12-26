@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Modal } from '../ui/Modal';
 import { MapLocationPicker } from '../maps/MapLocationPicker';
 import {
@@ -8,9 +8,23 @@ import {
   Check,
   AlertCircle,
   FileText,
-  Compass,
+  Navigation,
 } from 'lucide-react';
-import { DELICIAS_WORKSHOP_COORDS } from '../../utils/routeOptimizer';
+import {
+  getSavedWorkshopCoords,
+  fetchRoadRouteGeometry,
+  WorkshopLocation,
+} from '../../utils/routeOptimizer';
+import {
+  calcularTarifaPorDistancia,
+  getSavedDeliveryPricingConfig,
+  DeliveryPricingConfig,
+} from '../../utils/deliveryHelper';
+import {
+  fetchWorkshopLocationFromSupabase,
+  fetchDeliveryPricingConfigFromSupabase,
+} from '../../services/supabaseService';
+import { formatCurrency } from '../../utils/formatters';
 
 interface LocationGoogleMapsModalProps {
   isOpen: boolean;
@@ -20,10 +34,14 @@ interface LocationGoogleMapsModalProps {
   mapsUrl?: string;
   zonaNombre?: string;
   clienteNombre?: string;
+  subtotalPedido?: number;
+  hideDistanceEstimate?: boolean;
   onSave: (data: {
     direccion: string;
     punto_referencia: string;
     mapsUrl?: string;
+    distanceKm?: number;
+    estimatedDeliveryPrice?: number;
   }) => void;
 }
 
@@ -50,16 +68,39 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
   mapsUrl = '',
   zonaNombre,
   clienteNombre,
+  subtotalPedido = 0,
+  hideDistanceEstimate = false,
   onSave,
 }) => {
+  const [workshop, setWorkshop] = useState<WorkshopLocation>(() => getSavedWorkshopCoords());
+  const [pricingConfig, setPricingConfig] = useState<DeliveryPricingConfig>(() =>
+    getSavedDeliveryPricingConfig()
+  );
+  const [roadMetrics, setRoadMetrics] = useState<{ km: number; minutes: number } | null>(null);
   const [inputDireccion, setInputDireccion] = useState('');
   const [inputPuntoRef, setInputPuntoRef] = useState('');
   const [inputMapsUrl, setInputMapsUrl] = useState('');
-  const [coords, setCoords] = useState<{ lat: number; lng: number }>({
-    lat: DELICIAS_WORKSHOP_COORDS.lat,
-    lng: DELICIAS_WORKSHOP_COORDS.lng,
+  const [coords, setCoords] = useState<{ lat: number; lng: number }>(() => {
+    const ws = getSavedWorkshopCoords();
+    return { lat: ws.lat, lng: ws.lng };
   });
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    Promise.all([
+      fetchWorkshopLocationFromSupabase(),
+      fetchDeliveryPricingConfigFromSupabase(),
+    ]).then(([ws, cfg]) => {
+      if (!active) return;
+      if (ws) setWorkshop(ws);
+      if (cfg) setPricingConfig(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -71,13 +112,60 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
       if (parsed) {
         setCoords(parsed);
       } else {
+        const ws = getSavedWorkshopCoords();
         setCoords({
-          lat: DELICIAS_WORKSHOP_COORDS.lat,
-          lng: DELICIAS_WORKSHOP_COORDS.lng,
+          lat: ws.lat,
+          lng: ws.lng,
         });
       }
     }
   }, [isOpen, direccion, puntoReferencia, mapsUrl]);
+
+  // Calcular distancia vial real al mover el pin
+  useEffect(() => {
+    if (!isOpen || hideDistanceEstimate) {
+      setRoadMetrics(null);
+      return;
+    }
+    const distDelta =
+      Math.abs(coords.lat - workshop.lat) + Math.abs(coords.lng - workshop.lng);
+    if (distDelta < 0.0002) {
+      setRoadMetrics({ km: 0, minutes: 5 });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchRoadRouteGeometry(
+        [
+          { lat: workshop.lat, lng: workshop.lng },
+          { lat: coords.lat, lng: coords.lng },
+        ],
+        controller.signal
+      ).then((geo) => {
+        if (!controller.signal.aborted && geo.isRoadGeometry && geo.distanceKm !== null && geo.durationMinutes !== null) {
+          setRoadMetrics({ km: geo.distanceKm, minutes: geo.durationMinutes });
+        }
+      });
+    }, 320);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, hideDistanceEstimate, coords.lat, coords.lng, workshop.lat, workshop.lng]);
+
+  const liveDistanceEstimate = useMemo(() => {
+    if (hideDistanceEstimate) return null;
+    return calcularTarifaPorDistancia({
+      clientCoords: coords,
+      workshopCoords: workshop,
+      subtotalPedido,
+      roadDistanceKm: roadMetrics?.km ?? null,
+      roadMinutes: roadMetrics?.minutes ?? null,
+      config: pricingConfig,
+    });
+  }, [hideDistanceEstimate, coords, workshop, subtotalPedido, roadMetrics, pricingConfig]);
 
   const handleCopyLink = () => {
     const url = inputMapsUrl || `https://www.google.com/maps?q=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
@@ -99,6 +187,8 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
       direccion: finalDir,
       punto_referencia: inputPuntoRef.trim(),
       mapsUrl: finalMapsUrl,
+      distanceKm: liveDistanceEstimate?.distanceKm,
+      estimatedDeliveryPrice: liveDistanceEstimate?.precioRecomendado,
     });
     onClose();
   };
@@ -143,6 +233,28 @@ export const LocationGoogleMapsModal: React.FC<LocationGoogleMapsModalProps> = (
             </a>
           </div>
         </div>
+
+        {/* Barra en vivo de distancia y flete recomendado desde el Taller */}
+        {liveDistanceEstimate && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs">
+            <div className="flex items-center gap-2 text-sky-950 font-bold">
+              <Navigation className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                Distancia desde el Taller:{' '}
+                <span className="font-mono text-sky-700">{liveDistanceEstimate.distanceKm} km</span>{' '}
+                <span className="text-[11px] font-medium text-chocolate-600">
+                  (~{liveDistanceEstimate.estimatedMinutes} min)
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-chocolate-600 font-semibold">Flete sugerido:</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-frambuesa-600 text-white font-mono font-black text-xs shadow-2xs">
+                {formatCurrency(liveDistanceEstimate.precioRecomendado)}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* MAPA OFICIAL DE GOOGLE MAPS API CON GOOGLE PLACES AUTOCOMPLETE */}
         <div className="rounded-2xl overflow-hidden border-2 border-trigo-300 shadow-sm bg-white p-3">

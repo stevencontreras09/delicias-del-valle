@@ -5,6 +5,7 @@ import { Modal } from '../ui/Modal';
 import { formatCurrency, formatDisplayTamano } from '../../utils/formatters';
 import { calcularCostosReceta } from '../../utils/calculations';
 import { LocationGoogleMapsModal } from '../quotes/LocationGoogleMapsModal';
+import { DistanceDeliveryEstimatorCard } from '../delivery/DistanceDeliveryEstimatorCard';
 import { calcularTarifaDeliveryEscalonada } from '../../utils/deliveryHelper';
 import {
   User,
@@ -466,12 +467,24 @@ export const OrderEditModal: React.FC<OrderEditModalProps> = ({
                         <input
                           type="number"
                           min="0"
+                          step="25"
                           value={costoDelivery}
                           onChange={(e) => setCostoDelivery(Number(e.target.value) || 0)}
-                          className="w-full px-3 py-2 text-xs rounded-xl border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white font-bold"
                         />
                       </div>
                     </div>
+
+                    {/* Recomendador por distancia Taller -> Cliente con ajuste rápido */}
+                    <DistanceDeliveryEstimatorCard
+                      compact={true}
+                      mapsUrl={mapsUrl}
+                      direccionEntrega={direccionEntrega}
+                      subtotalPedido={subtotal}
+                      currentPrice={Number(costoDelivery) || 0}
+                      onApplyPrice={(newPrice) => setCostoDelivery(newPrice)}
+                      onOpenMap={() => setShowMapModal(true)}
+                    />
 
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
@@ -793,10 +806,18 @@ export const OrderEditModal: React.FC<OrderEditModalProps> = ({
           mapsUrl={mapsUrl}
           zonaNombre={zonasDelivery.find((z) => z.id === zonaDeliveryId)?.nombre}
           clienteNombre={clienteNombre}
+          subtotalPedido={subtotal}
           onSave={(data) => {
             setDireccionEntrega(data.direccion);
             setPuntoReferencia(data.punto_referencia);
             if (data.mapsUrl) setMapsUrl(data.mapsUrl);
+            if (
+              typeof data.estimatedDeliveryPrice === 'number' &&
+              data.estimatedDeliveryPrice > 0 &&
+              (!costoDelivery || Number(costoDelivery) === 0)
+            ) {
+              setCostoDelivery(data.estimatedDeliveryPrice);
+            }
             setShowMapModal(false);
           }}
         />

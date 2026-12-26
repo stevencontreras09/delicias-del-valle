@@ -1,9 +1,131 @@
 import { Pedido, ZonaDelivery } from '../types';
 import { buildWhatsAppUrl } from './whatsappHelper';
-import { extractCoordsFromPedido } from './routeOptimizer';
+import {
+  extractCoordsFromPedido,
+  calculateHaversineDistanceKm,
+  estimateDrivingMinutes,
+  getSavedWorkshopCoords,
+  WorkshopLocation,
+} from './routeOptimizer';
 
 const PRODUCTION_APP_ORIGIN = 'https://delicias-del-valle.vercel.app';
 export const DELICIAS_WORKSHOP_WHATSAPP_PHONE = '18495229264';
+export const DELIVERY_PRICING_STORAGE_KEY = 'delicias_delivery_pricing_config';
+
+export interface DeliveryPricingConfig {
+  tarifaBase: number;      // Tarifa mínima de salida (ej. RD$ 150)
+  kmIncluidos: number;     // Kilómetros cubiertos por la tarifa base (ej. 2 km)
+  precioPorKm: number;     // Costo por cada km adicional (ej. RD$ 35/km)
+  redondeoMultiplo: number; // Redondeo amigable (ej. RD$ 25)
+  tarifaMinima: number;    // Piso mínimo garantizado (ej. RD$ 150)
+  updatedAt?: string;
+}
+
+export const DEFAULT_DELIVERY_PRICING_CONFIG: DeliveryPricingConfig = {
+  tarifaBase: 150,
+  kmIncluidos: 2,
+  precioPorKm: 35,
+  redondeoMultiplo: 25,
+  tarifaMinima: 150,
+};
+
+export function getSavedDeliveryPricingConfig(): DeliveryPricingConfig {
+  if (typeof window === 'undefined') return DEFAULT_DELIVERY_PRICING_CONFIG;
+  try {
+    const raw = localStorage.getItem(DELIVERY_PRICING_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        tarifaBase: Math.max(0, Number(p.tarifaBase ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaBase)),
+        kmIncluidos: Math.max(0, Number(p.kmIncluidos ?? DEFAULT_DELIVERY_PRICING_CONFIG.kmIncluidos)),
+        precioPorKm: Math.max(0, Number(p.precioPorKm ?? DEFAULT_DELIVERY_PRICING_CONFIG.precioPorKm)),
+        redondeoMultiplo: Math.max(1, Number(p.redondeoMultiplo ?? DEFAULT_DELIVERY_PRICING_CONFIG.redondeoMultiplo)),
+        tarifaMinima: Math.max(0, Number(p.tarifaMinima ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMinima)),
+        updatedAt: p.updatedAt,
+      };
+    }
+  } catch {}
+  return DEFAULT_DELIVERY_PRICING_CONFIG;
+}
+
+export function cacheDeliveryPricingConfig(config: DeliveryPricingConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DELIVERY_PRICING_STORAGE_KEY, JSON.stringify(config));
+  } catch {}
+}
+
+export interface DistanceDeliveryEstimate {
+  distanceKm: number;
+  estimatedMinutes: number;
+  isRoadDistance: boolean;
+  kmExtra: number;
+  tarifaBaseDistancia: number;
+  recargoVolumen: number;
+  precioRecomendado: number;
+  precioSoloDistancia: number;
+  escalaVolumen: RecargoDeliveryEscalonado;
+  configUsada: DeliveryPricingConfig;
+}
+
+/**
+ * Calcula el precio estimado de delivery según la distancia en kilómetros entre el Taller y el Cliente,
+ * combinando la tarifa base + km adicionales y opcionalmente el recargo de cuidado/volumen del pedido.
+ */
+export function calcularTarifaPorDistancia(params: {
+  clientCoords: { lat: number; lng: number };
+  workshopCoords?: Pick<WorkshopLocation, 'lat' | 'lng'>;
+  subtotalPedido?: number;
+  roadDistanceKm?: number | null;
+  roadMinutes?: number | null;
+  config?: DeliveryPricingConfig;
+}): DistanceDeliveryEstimate {
+  const cfg = params.config || getSavedDeliveryPricingConfig();
+  const origin = params.workshopCoords || getSavedWorkshopCoords();
+
+  const hasRoad =
+    typeof params.roadDistanceKm === 'number' &&
+    !isNaN(params.roadDistanceKm) &&
+    params.roadDistanceKm >= 0;
+
+  const haversineKm = calculateHaversineDistanceKm(
+    origin.lat,
+    origin.lng,
+    params.clientCoords.lat,
+    params.clientCoords.lng
+  );
+  const distanceKm = hasRoad
+    ? Math.round(params.roadDistanceKm! * 10) / 10
+    : Math.round(haversineKm * 1.3 * 10) / 10;
+
+  const estimatedMinutes =
+    typeof params.roadMinutes === 'number' && !isNaN(params.roadMinutes) && params.roadMinutes > 0
+      ? Math.max(3, Math.round(params.roadMinutes))
+      : estimateDrivingMinutes(distanceKm);
+
+  const kmExtra = Math.max(0, Math.round((distanceKm - cfg.kmIncluidos) * 10) / 10);
+  const rawDistanceCost = Math.max(cfg.tarifaMinima, cfg.tarifaBase + kmExtra * cfg.precioPorKm);
+  const step = Math.max(1, cfg.redondeoMultiplo || 25);
+  const precioSoloDistancia = Math.max(cfg.tarifaMinima, Math.round(rawDistanceCost / step) * step);
+
+  const escalaVolumen = calcularTarifaDeliveryEscalonada(
+    precioSoloDistancia,
+    Number(params.subtotalPedido || 0)
+  );
+
+  return {
+    distanceKm,
+    estimatedMinutes,
+    isRoadDistance: hasRoad,
+    kmExtra,
+    tarifaBaseDistancia: precioSoloDistancia,
+    recargoVolumen: escalaVolumen.recargoMonto,
+    precioSoloDistancia,
+    precioRecomendado: escalaVolumen.tarifaTotalSugerida,
+    escalaVolumen,
+    configUsada: cfg,
+  };
+}
 
 /**
  * Genera un código PIN seguro y determinista de 4 dígitos (1000-9999) para un pedido.

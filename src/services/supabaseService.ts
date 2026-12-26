@@ -8,6 +8,12 @@ import {
   getSavedWorkshopCoords,
   cacheWorkshopCoords,
 } from '../utils/routeOptimizer';
+import {
+  DeliveryPricingConfig,
+  DEFAULT_DELIVERY_PRICING_CONFIG,
+  getSavedDeliveryPricingConfig,
+  cacheDeliveryPricingConfig,
+} from '../utils/deliveryHelper';
 
 export interface SyncResult {
   success: boolean;
@@ -3158,5 +3164,82 @@ export async function uploadDeliveryPhotoToSupabase(
       success: false,
       error: err?.message || 'No se pudo procesar la fotografía.',
     };
+  }
+}
+
+// ============================================================================
+// CONFIGURACIÓN DE TARIFAS DE DELIVERY POR KILÓMETRO (DISTANCIA TALLER -> CLIENTE)
+// ============================================================================
+
+const DELIVERY_PRICING_CONFIG_KEY = 'delivery_pricing_config';
+
+export async function fetchDeliveryPricingConfigFromSupabase(): Promise<DeliveryPricingConfig> {
+  const cached = getSavedDeliveryPricingConfig();
+  const client = getSupabaseClient();
+  if (!client) return cached;
+
+  try {
+    const { data: row } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', DELIVERY_PRICING_CONFIG_KEY)
+      .maybeSingle();
+
+    const v = row?.valor;
+    if (v && typeof v === 'object') {
+      const resolved: DeliveryPricingConfig = {
+        tarifaBase: Math.max(0, Number(v.tarifaBase ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaBase)),
+        kmIncluidos: Math.max(0, Number(v.kmIncluidos ?? DEFAULT_DELIVERY_PRICING_CONFIG.kmIncluidos)),
+        precioPorKm: Math.max(0, Number(v.precioPorKm ?? DEFAULT_DELIVERY_PRICING_CONFIG.precioPorKm)),
+        redondeoMultiplo: Math.max(
+          1,
+          Number(v.redondeoMultiplo ?? DEFAULT_DELIVERY_PRICING_CONFIG.redondeoMultiplo)
+        ),
+        tarifaMinima: Math.max(
+          0,
+          Number(v.tarifaMinima ?? DEFAULT_DELIVERY_PRICING_CONFIG.tarifaMinima)
+        ),
+        updatedAt: v.updatedAt,
+      };
+      cacheDeliveryPricingConfig(resolved);
+      return resolved;
+    }
+  } catch (err) {
+    console.warn('No se pudo cargar delivery_pricing_config de Supabase:', err);
+  }
+
+  return cached;
+}
+
+export async function saveDeliveryPricingConfigInSupabase(
+  config: DeliveryPricingConfig
+): Promise<boolean> {
+  const normalized: DeliveryPricingConfig = {
+    tarifaBase: Math.max(0, Number(config.tarifaBase) || 0),
+    kmIncluidos: Math.max(0, Number(config.kmIncluidos) || 0),
+    precioPorKm: Math.max(0, Number(config.precioPorKm) || 0),
+    redondeoMultiplo: Math.max(1, Number(config.redondeoMultiplo) || 25),
+    tarifaMinima: Math.max(0, Number(config.tarifaMinima) || 0),
+    updatedAt: new Date().toISOString(),
+  };
+
+  cacheDeliveryPricingConfig(normalized);
+
+  const client = getSupabaseClient();
+  if (!client) return true;
+
+  try {
+    const { error } = await client.from('configuracion').upsert(
+      {
+        clave: DELIVERY_PRICING_CONFIG_KEY,
+        valor: normalized,
+        updated_at: normalized.updatedAt,
+      },
+      { onConflict: 'clave' }
+    );
+    return !error;
+  } catch (err) {
+    console.warn('Error guardando delivery_pricing_config en Supabase:', err);
+    return false;
   }
 }

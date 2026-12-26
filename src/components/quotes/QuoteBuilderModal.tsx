@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import { OptionsManagerModal, CategoriaOpcion } from './OptionsManagerModal';
 import { LocationGoogleMapsModal } from './LocationGoogleMapsModal';
+import { DistanceDeliveryEstimatorCard } from '../delivery/DistanceDeliveryEstimatorCard';
 import { SearchableSelect, SearchableSelectOption } from '../ui/SearchableSelect';
 
 interface QuoteBuilderModalProps {
@@ -1321,6 +1322,16 @@ export const QuoteBuilderModal: React.FC<QuoteBuilderModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Recomendador de Precio de Delivery por Distancia (Taller -> Cliente) + Ajuste Rápido */}
+              <DistanceDeliveryEstimatorCard
+                mapsUrl={detectedMapsLink}
+                direccionEntrega={direccionEntrega}
+                subtotalPedido={subtotalCotizacion}
+                currentPrice={Number(costoEnvio) || 0}
+                onApplyPrice={(newPrice) => setCostoEnvio(newPrice)}
+                onOpenMap={() => setIsMapPreviewOpen(true)}
+              />
 
               {/* Banner de Tarifa Escalonada Justa */}
               {infoEscalaDelivery && (
@@ -3298,11 +3309,19 @@ export const QuoteBuilderModal: React.FC<QuoteBuilderModalProps> = ({
         mapsUrl={detectedMapsLink || undefined}
         clienteNombre={clienteNombre}
         zonaNombre={zonasDelivery.find(z => z.id === Number(zonaDeliveryId))?.nombre}
+        subtotalPedido={subtotalCotizacion}
         onSave={(data) => {
           setDireccionEntrega(data.direccion);
           setPuntoReferencia(data.punto_referencia);
           if (data.mapsUrl) {
             setDetectedMapsLink(data.mapsUrl);
+          }
+          if (
+            typeof data.estimatedDeliveryPrice === 'number' &&
+            data.estimatedDeliveryPrice > 0 &&
+            (!costoEnvio || Number(costoEnvio) === 0)
+          ) {
+            setCostoEnvio(data.estimatedDeliveryPrice);
           }
         }}
       />

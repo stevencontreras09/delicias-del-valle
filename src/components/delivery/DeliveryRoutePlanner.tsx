@@ -885,6 +885,7 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
           mapsUrl={workshopLocation.googleMapsUrl}
           clienteNombre="Taller Central - Delicias del Valle"
           zonaNombre="Punto de partida para rutas y mapa del cliente"
+          hideDistanceEstimate={true}
           onSave={async (data) => {
             const parsedCoords = extractCoordsFromPedido({
               maps_url: data.mapsUrl,
