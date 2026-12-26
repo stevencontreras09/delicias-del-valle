@@ -252,8 +252,10 @@ export const QuoteManager: React.FC = () => {
         req.tipo_despacho === 'delivery' ? 'domicilio' : 'recogida_local',
         req.direccion_entrega || '',
         {
+          tipo_despacho: req.tipo_despacho === 'delivery' ? 'delivery' : 'retiro',
           punto_referencia: req.punto_referencia,
           costo_delivery: 0,
+          maps_url: req.maps_url || undefined,
         }
       );
 

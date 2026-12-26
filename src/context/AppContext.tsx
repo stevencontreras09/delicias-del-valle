@@ -170,6 +170,7 @@ interface AppContextType {
       repartidor_nombre?: string;
       repartidor_telefono?: string;
       cobro_delivery_al_recibir?: boolean;
+      maps_url?: string;
     }
   ) => Pedido;
   // Zonas de Delivery & Logística
@@ -2227,6 +2228,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       repartidor_nombre?: string;
       repartidor_telefono?: string;
       cobro_delivery_al_recibir?: boolean;
+      maps_url?: string;
     }
   ): Pedido => {
     const cot = cotizaciones.find((c) => c.id === cotizacionId);
@@ -2239,7 +2241,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 0);
     const nextId = maxPedNum + 1;
     const numero_factura = formatNumeroFactura(nextId);
-    const saldo_pendiente = Math.max(0, cot.total - anticipo);
+
+    const finalTipoDespacho: TipoDespacho =
+      despachoData?.tipo_despacho ||
+      cot.tipo_despacho ||
+      (tipoEntrega === 'domicilio' ? 'delivery' : 'retiro');
+
+    const finalCostoDelivery =
+      finalTipoDespacho === 'delivery'
+        ? Number(
+            despachoData?.costo_delivery !== undefined
+              ? despachoData.costo_delivery
+              : (cot.costo_delivery ?? cot.costo_envio ?? 0)
+          ) || 0
+        : 0;
+
+    const finalTotal = Math.max(
+      0,
+      Number(cot.subtotal || 0) - Number(cot.descuento || 0) + finalCostoDelivery
+    );
+    const saldo_pendiente = Math.max(0, finalTotal - anticipo);
+    const resolvedMapsUrl =
+      finalTipoDespacho === 'delivery'
+        ? despachoData?.maps_url?.trim() || cot.maps_url?.trim() || undefined
+        : undefined;
 
     const pedidoItems = cot.items.map((item) => ({
       id: `item-ped-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -2293,18 +2318,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tipo_entrega: tipoEntrega,
       direccion_entrega: direccion ? sanitizeInput(direccion) : (cot.direccion_entrega ? sanitizeInput(cot.direccion_entrega) : undefined),
       // Campos de Logística y Despacho
-      tipo_despacho: despachoData?.tipo_despacho || cot.tipo_despacho || (tipoEntrega === 'domicilio' ? 'delivery' : 'retiro'),
-      zona_delivery_id: despachoData?.zona_delivery_id !== undefined ? despachoData.zona_delivery_id : (cot.zona_delivery_id || null),
-      costo_delivery: despachoData?.costo_delivery !== undefined ? despachoData.costo_delivery : (cot.costo_delivery ?? cot.costo_envio ?? 0),
-      punto_referencia: despachoData?.punto_referencia ? sanitizeInput(despachoData.punto_referencia) : (cot.punto_referencia ? sanitizeInput(cot.punto_referencia) : undefined),
+      tipo_despacho: finalTipoDespacho,
+      zona_delivery_id:
+        finalTipoDespacho === 'delivery'
+          ? despachoData?.zona_delivery_id !== undefined
+            ? despachoData.zona_delivery_id
+            : (cot.zona_delivery_id || null)
+          : null,
+      costo_delivery: finalCostoDelivery,
+      punto_referencia:
+        finalTipoDespacho === 'delivery'
+          ? despachoData?.punto_referencia
+            ? sanitizeInput(despachoData.punto_referencia)
+            : cot.punto_referencia
+            ? sanitizeInput(cot.punto_referencia)
+            : undefined
+          : undefined,
       repartidor_nombre: despachoData?.repartidor_nombre ? sanitizeInput(despachoData.repartidor_nombre) : (cot.repartidor_nombre ? sanitizeInput(cot.repartidor_nombre) : undefined),
       repartidor_telefono: despachoData?.repartidor_telefono ? sanitizeInput(despachoData.repartidor_telefono) : (cot.repartidor_telefono ? sanitizeInput(cot.repartidor_telefono) : undefined),
-      cobro_delivery_al_recibir: despachoData?.cobro_delivery_al_recibir ?? false,
-      maps_url: cot.maps_url ? sanitizeInput(cot.maps_url) : undefined,
+      cobro_delivery_al_recibir: finalTipoDespacho === 'delivery' ? (despachoData?.cobro_delivery_al_recibir ?? false) : false,
+      maps_url: resolvedMapsUrl ? sanitizeInput(resolvedMapsUrl) : undefined,
       items: pedidoItems,
       subtotal: cot.subtotal,
-      costo_envio: cot.costo_envio,
-      total: cot.total,
+      costo_envio: finalCostoDelivery,
+      total: finalTotal,
       anticipo_pagado: anticipo,
       saldo_pendiente,
       estado: 'confirmado',

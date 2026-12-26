@@ -32,9 +32,14 @@ import { Badge } from '../ui/Badge';
 import { generarPdfCotizacion } from '../../utils/pdfGenerator';
 import { generarMensajeCotizacionWhatsApp } from '../../utils/whatsappShare';
 import { LocationGoogleMapsModal } from './LocationGoogleMapsModal';
+import { DistanceDeliveryEstimatorCard } from '../delivery/DistanceDeliveryEstimatorCard';
 import { QuotePaymentTerms } from './QuotePaymentTerms';
 import { QuoteMaterialsBreakdown } from '../inventory/QuoteMaterialsBreakdown';
-import { calcularTarifaDeliveryEscalonada } from '../../utils/deliveryHelper';
+import {
+  calcularTarifaDeliveryEscalonada,
+  calcularTarifaPorDistancia,
+} from '../../utils/deliveryHelper';
+import { extractCoordsFromPedido } from '../../utils/routeOptimizer';
 
 interface QuoteDetailModalProps {
   isOpen: boolean;
@@ -55,6 +60,7 @@ interface QuoteDetailModalProps {
       repartidor_nombre?: string;
       repartidor_telefono?: string;
       cobro_delivery_al_recibir?: boolean;
+      maps_url?: string;
     }
   ) => void;
   onEdit?: (cotizacion: Cotizacion) => void;
@@ -76,6 +82,8 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   const [tipoEntrega, setTipoEntrega] = useState<TipoEntrega>('recogida_local');
   const [tipoDespacho, setTipoDespacho] = useState<TipoDespacho>('retiro');
   const [zonaDeliveryId, setZonaDeliveryId] = useState<number | ''>('');
+  const [convertCostoDelivery, setConvertCostoDelivery] = useState<number>(0);
+  const [convertMapsUrl, setConvertMapsUrl] = useState('');
   const [direccion, setDireccion] = useState('');
   const [puntoReferencia, setPuntoReferencia] = useState('');
   const [repartidorNombre, setRepartidorNombre] = useState('');
@@ -86,6 +94,7 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   const [isEditingDespacho, setIsEditingDespacho] = useState(false);
   const [editTipoDespacho, setEditTipoDespacho] = useState<TipoDespacho>('retiro');
   const [editZonaId, setEditZonaId] = useState<number | ''>('');
+  const [editCostoDelivery, setEditCostoDelivery] = useState<number>(0);
   const [editDireccion, setEditDireccion] = useState('');
   const [editPuntoRef, setEditPuntoRef] = useState('');
   const [editRepartidor, setEditRepartidor] = useState('');
@@ -95,6 +104,7 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   const [editCobroContraEntrega, setEditCobroContraEntrega] = useState<boolean>(false);
   const [editMapsUrl, setEditMapsUrl] = useState('');
   const [isMapPreviewOpen, setIsMapPreviewOpen] = useState(false);
+  const [mapModalSource, setMapModalSource] = useState<'view' | 'edit' | 'convert'>('view');
   const [isSavingDespacho, setIsSavingDespacho] = useState(false);
 
   if (!cotizacion) return null;
@@ -128,6 +138,7 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   const handleStartEditDespacho = () => {
     setEditTipoDespacho(cotizacion.tipo_despacho || (Number(cotizacion.costo_delivery || cotizacion.costo_envio || 0) > 0 ? 'delivery' : 'retiro'));
     setEditZonaId(cotizacion.zona_delivery_id || '');
+    setEditCostoDelivery(Number(cotizacion.costo_delivery ?? cotizacion.costo_envio ?? 0) || 0);
     setEditDireccion(cotizacion.direccion_entrega || '');
     setEditPuntoRef(cotizacion.punto_referencia || '');
     setEditRepartidor(cotizacion.repartidor_nombre || '');
@@ -141,10 +152,8 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
 
   const handleSaveDespacho = async (marcarConfirmada: boolean) => {
     setIsSavingDespacho(true);
-    let flete = cotizacion.costo_envio;
-    if (editTipoDespacho === 'retiro') {
-      flete = 0;
-    } else if (editZonaId) {
+    let flete = editTipoDespacho === 'delivery' ? (Number(editCostoDelivery) || 0) : 0;
+    if (editTipoDespacho === 'delivery' && flete === 0 && editZonaId) {
       const z = zonasDelivery.find(item => item.id === Number(editZonaId));
       if (z) {
         const calculo = calcularTarifaDeliveryEscalonada(z.tarifa, cotizacion.subtotal);
@@ -179,11 +188,36 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
     }
   };
 
-  const handleApplyLocationFromMap = async (data: { direccion: string; punto_referencia: string; mapsUrl?: string }) => {
-    if (isEditingDespacho) {
+  const handleApplyLocationFromMap = async (data: {
+    direccion: string;
+    punto_referencia: string;
+    mapsUrl?: string;
+    distanceKm?: number;
+    estimatedDeliveryPrice?: number;
+  }) => {
+    if (mapModalSource === 'convert') {
+      setDireccion(data.direccion);
+      setPuntoReferencia(data.punto_referencia);
+      if (data.mapsUrl) setConvertMapsUrl(data.mapsUrl);
+      if (
+        typeof data.estimatedDeliveryPrice === 'number' &&
+        data.estimatedDeliveryPrice > 0 &&
+        convertCostoDelivery === 0
+      ) {
+        setConvertCostoDelivery(data.estimatedDeliveryPrice);
+      }
+      showToast?.('info', 'Ubicación Aplicada al Pedido', 'La ubicación GPS y distancia quedaron listas para confirmar el pedido.');
+    } else if (mapModalSource === 'edit' || isEditingDespacho) {
       setEditDireccion(data.direccion);
       setEditPuntoRef(data.punto_referencia);
       if (data.mapsUrl) setEditMapsUrl(data.mapsUrl);
+      if (
+        typeof data.estimatedDeliveryPrice === 'number' &&
+        data.estimatedDeliveryPrice > 0 &&
+        editCostoDelivery === 0
+      ) {
+        setEditCostoDelivery(data.estimatedDeliveryPrice);
+      }
       showToast?.('info', 'Ubicación Ajustada', 'Los datos se sincronizaron en el formulario con Google Maps.');
     } else {
       const ok = await updateCotizacion(cotizacion.id, {
@@ -199,15 +233,47 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
   };
 
   const handleOpenConvert = () => {
-    const defaultAnticipo = cotizacion.cobro_contra_entrega ? 0 : Math.round((cotizacion.total * 0.5) * 100) / 100;
+    const isDelivery =
+      cotizacion.tipo_despacho === 'delivery' ||
+      Number(cotizacion.costo_delivery || cotizacion.costo_envio || 0) > 0 ||
+      Boolean(cotizacion.maps_url && cotizacion.maps_url.trim()) ||
+      Boolean(cotizacion.direccion_entrega && cotizacion.direccion_entrega.trim().length > 3);
+
+    const existingMapsUrl = cotizacion.maps_url || '';
+    const existingDir = cotizacion.direccion_entrega || '';
+    let initialFlete = isDelivery ? (Number(cotizacion.costo_delivery ?? cotizacion.costo_envio ?? 0) || 0) : 0;
+
+    // Si es delivery, tiene ubicación GPS y no tenía flete asignado aún, sugerir automáticamente por distancia
+    if (isDelivery && initialFlete === 0) {
+      const coords = extractCoordsFromPedido({
+        maps_url: existingMapsUrl,
+        direccion_entrega: existingDir,
+      } as any);
+      if (coords) {
+        const distEst = calcularTarifaPorDistancia({
+          clientCoords: coords,
+          direccionEntrega: existingDir,
+          subtotalPedido: Number(cotizacion.subtotal || 0),
+        });
+        initialFlete = distEst.precioRecomendado;
+      }
+    }
+
+    const totalInicial = Math.max(
+      0,
+      Number(cotizacion.subtotal || 0) - Number(cotizacion.descuento || 0) + (isDelivery ? initialFlete : 0)
+    );
+    const defaultAnticipo = cotizacion.cobro_contra_entrega ? 0 : Math.round((totalInicial * 0.5) * 100) / 100;
+
     setAnticipoMonto(defaultAnticipo);
     setFechaEntrega(cotizacion.fecha_evento || new Date().toISOString().split('T')[0]);
     setHoraEntrega('14:00');
-    const isDelivery = cotizacion.tipo_despacho === 'delivery' || Number(cotizacion.costo_delivery || cotizacion.costo_envio || 0) > 0;
     setTipoEntrega(isDelivery ? 'domicilio' : 'recogida_local');
     setTipoDespacho(isDelivery ? 'delivery' : 'retiro');
     setZonaDeliveryId(cotizacion.zona_delivery_id || '');
-    setDireccion(cotizacion.direccion_entrega || '');
+    setConvertCostoDelivery(initialFlete);
+    setConvertMapsUrl(existingMapsUrl);
+    setDireccion(existingDir);
     setPuntoReferencia(cotizacion.punto_referencia || '');
     setRepartidorNombre(cotizacion.repartidor_nombre || '');
     setRepartidorTelefono(cotizacion.repartidor_telefono || '');
@@ -215,33 +281,43 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
     setShowConvertDialog(true);
   };
 
+  // Total dinámico de la conversión según el flete actual
+  const totalConvertido = useMemo(() => {
+    const flete = tipoDespacho === 'delivery' ? (Number(convertCostoDelivery) || 0) : 0;
+    return Math.max(0, Number(cotizacion.subtotal || 0) - Number(cotizacion.descuento || 0) + flete);
+  }, [cotizacion.subtotal, cotizacion.descuento, tipoDespacho, convertCostoDelivery]);
+
   const handleConfirmOrder = () => {
     const anticipo = typeof anticipoMonto === 'number' ? anticipoMonto : 0;
     if (tipoDespacho === 'delivery') {
-      if (!direccion.trim()) {
-        alert('Para entrega a domicilio, la Dirección de Entrega es obligatoria.');
+      if (!direccion.trim() && !convertMapsUrl.trim()) {
+        alert('Para entrega a domicilio, la Dirección de Entrega o Ubicación en Mapa es obligatoria.');
         return;
       }
-      if (!puntoReferencia.trim()) {
-        alert('Para entrega a domicilio, el Punto de Referencia es obligatorio.');
+      if (!puntoReferencia.trim() && !convertMapsUrl.trim()) {
+        alert('Para entrega a domicilio, indica un Punto de Referencia o fija el pin en el mapa.');
         return;
       }
     }
+    const finalDir =
+      direccion.trim() || (convertMapsUrl.trim() ? 'Ubicación GPS fijada en mapa' : '');
+
     onConvertToOrder(
       cotizacion.id,
       anticipo,
       fechaEntrega,
       horaEntrega,
       tipoDespacho === 'delivery' ? 'domicilio' : 'recogida_local',
-      direccion.trim(),
+      finalDir,
       {
         tipo_despacho: tipoDespacho,
         zona_delivery_id: tipoDespacho === 'delivery' && zonaDeliveryId ? Number(zonaDeliveryId) : null,
-        costo_delivery: tipoDespacho === 'delivery' ? (cotizacion.costo_delivery || cotizacion.costo_envio || 0) : 0,
+        costo_delivery: tipoDespacho === 'delivery' ? (Number(convertCostoDelivery) || 0) : 0,
         punto_referencia: tipoDespacho === 'delivery' ? puntoReferencia.trim() : undefined,
         repartidor_nombre: repartidorNombre.trim() || undefined,
         repartidor_telefono: repartidorTelefono.trim() || undefined,
-        cobro_delivery_al_recibir: cobroDeliveryAlRecibir,
+        cobro_delivery_al_recibir: tipoDespacho === 'delivery' ? cobroDeliveryAlRecibir : false,
+        maps_url: tipoDespacho === 'delivery' ? (convertMapsUrl.trim() || undefined) : undefined,
       }
     );
     setShowConvertDialog(false);
@@ -396,7 +472,7 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                   type="number"
                   step="0.01"
                   min="0"
-                  max={cotizacion.total}
+                  max={totalConvertido}
                   required
                   value={anticipoMonto}
                   onChange={(e) =>
@@ -405,10 +481,10 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl border border-trigo-300 focus:ring-2 focus:ring-frambuesa-400 text-xs font-bold text-chocolate-900"
                 />
                 <span className="text-[10px] text-gray-500 mt-1 block">
-                  Saldo pendiente contra entrega:{' '}
+                  Total orden: <b className="text-chocolate-800">{formatCurrency(totalConvertido)}</b> • Saldo contra entrega:{' '}
                   <b className="text-frambuesa-600">
                     {formatCurrency(
-                      cotizacion.total - (typeof anticipoMonto === 'number' ? anticipoMonto : 0)
+                      Math.max(0, totalConvertido - (typeof anticipoMonto === 'number' ? anticipoMonto : 0))
                     )}
                   </b>
                 </span>
@@ -490,7 +566,17 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                     </label>
                     <select
                       value={zonaDeliveryId}
-                      onChange={(e) => setZonaDeliveryId(e.target.value === '' ? '' : Number(e.target.value))}
+                      onChange={(e) => {
+                        const val = e.target.value === '' ? '' : Number(e.target.value);
+                        setZonaDeliveryId(val);
+                        if (val !== '') {
+                          const found = zonasDelivery.find((z) => z.id === val);
+                          if (found) {
+                            const calc = calcularTarifaDeliveryEscalonada(found.tarifa, cotizacion.subtotal);
+                            setConvertCostoDelivery(calc.tarifaTotalSugerida);
+                          }
+                        }
+                      }}
                       className="w-full px-3 py-2 rounded-xl border border-trigo-300 focus:ring-2 focus:ring-frambuesa-400 text-xs bg-white font-medium"
                     >
                       <option value="">-- Seleccionar zona --</option>
@@ -503,6 +589,65 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                   </div>
 
                   <div>
+                    <label className="block font-semibold text-chocolate-700 mb-1">
+                      Tarifa Delivery / Flete (RD$)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="25"
+                      value={convertCostoDelivery}
+                      onChange={(e) =>
+                        setConvertCostoDelivery(Math.max(0, parseFloat(e.target.value) || 0))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 focus:ring-2 focus:ring-amber-400 text-xs bg-white font-black text-chocolate-900"
+                    />
+                  </div>
+
+                  {/* Tarjeta automática de Ubicación GPS y Precio Sugerido por Distancia */}
+                  <div className="sm:col-span-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-sky-50 border border-sky-200">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <MapPin className="w-4 h-4 text-sky-600 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold text-sky-950 block truncate">
+                            {direccion ? direccion : 'Sin dirección escrita aún'}
+                          </span>
+                          <span className="text-[11px] text-sky-700 block truncate">
+                            {convertMapsUrl
+                              ? '✅ Ubicación GPS transferida desde la cotización'
+                              : 'Fija el pin en el mapa para calcular kilómetros y habilitar rastreo GPS'}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMapModalSource('convert');
+                          setIsMapPreviewOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer shrink-0"
+                      >
+                        <Map className="w-3.5 h-3.5" />
+                        <span>{convertMapsUrl ? 'Ver / Ajustar Mapa' : 'Fijar en Mapa'}</span>
+                      </button>
+                    </div>
+
+                    <DistanceDeliveryEstimatorCard
+                      compact={true}
+                      mapsUrl={convertMapsUrl}
+                      direccionEntrega={direccion}
+                      subtotalPedido={cotizacion.subtotal}
+                      currentPrice={Number(convertCostoDelivery) || 0}
+                      onApplyPrice={(newPrice) => setConvertCostoDelivery(newPrice)}
+                      onOpenMap={() => {
+                        setMapModalSource('convert');
+                        setIsMapPreviewOpen(true);
+                      }}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
                     <label className="block font-semibold text-chocolate-700 mb-1">
                       Dirección de Entrega *
                     </label>
@@ -518,11 +663,11 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
 
                   <div>
                     <label className="block font-semibold text-chocolate-700 mb-1">
-                      Punto de Referencia *
+                      Punto de Referencia {convertMapsUrl ? '(Opcional)' : '*'}
                     </label>
                     <input
                       type="text"
-                      required
+                      required={!convertMapsUrl}
                       placeholder="Frente a..., portón..., color..."
                       value={puntoReferencia}
                       onChange={(e) => setPuntoReferencia(e.target.value)}
@@ -706,7 +851,10 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                 {cotizacion.tipo_despacho === 'delivery' && (
                   <button
                     type="button"
-                    onClick={() => setIsMapPreviewOpen(true)}
+                    onClick={() => {
+                      setMapModalSource('view');
+                      setIsMapPreviewOpen(true);
+                    }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer"
                   >
                     <Map className="w-3.5 h-3.5" />
@@ -778,11 +926,21 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
 
                 {editTipoDespacho === 'delivery' && (
                   <>
-                    <div className="sm:col-span-2">
+                    <div>
                       <label className="block font-semibold text-chocolate-700 mb-1">Zona de Envío</label>
                       <select
                         value={editZonaId}
-                        onChange={(e) => setEditZonaId(e.target.value === '' ? '' : Number(e.target.value))}
+                        onChange={(e) => {
+                          const val = e.target.value === '' ? '' : Number(e.target.value);
+                          setEditZonaId(val);
+                          if (val !== '') {
+                            const found = zonasDelivery.find((z) => z.id === val);
+                            if (found) {
+                              const calc = calcularTarifaDeliveryEscalonada(found.tarifa, cotizacion.subtotal);
+                              setEditCostoDelivery(calc.tarifaTotalSugerida);
+                            }
+                          }
+                        }}
                         className="w-full px-3 py-2 rounded-xl border border-trigo-300 bg-white font-medium text-xs"
                       >
                         <option value="">-- Seleccionar zona --</option>
@@ -794,6 +952,33 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                       </select>
                     </div>
 
+                    <div>
+                      <label className="block font-semibold text-chocolate-700 mb-1">Tarifa Delivery (RD$)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="25"
+                        value={editCostoDelivery}
+                        onChange={(e) => setEditCostoDelivery(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-black text-chocolate-900 text-xs"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <DistanceDeliveryEstimatorCard
+                        compact={true}
+                        mapsUrl={editMapsUrl}
+                        direccionEntrega={editDireccion}
+                        subtotalPedido={cotizacion.subtotal}
+                        currentPrice={Number(editCostoDelivery) || 0}
+                        onApplyPrice={(newPrice) => setEditCostoDelivery(newPrice)}
+                        onOpenMap={() => {
+                          setMapModalSource('edit');
+                          setIsMapPreviewOpen(true);
+                        }}
+                      />
+                    </div>
+
                     <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-sky-50 border border-sky-200">
                       <div className="flex items-center gap-2">
                         <MapPin className="w-4 h-4 text-sky-600" />
@@ -803,7 +988,10 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setIsMapPreviewOpen(true)}
+                        onClick={() => {
+                          setMapModalSource('edit');
+                          setIsMapPreviewOpen(true);
+                        }}
                         className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer"
                       >
                         <Map className="w-3.5 h-3.5" />
@@ -1336,11 +1524,42 @@ export const QuoteDetailModal: React.FC<QuoteDetailModalProps> = ({
       <LocationGoogleMapsModal
         isOpen={isMapPreviewOpen}
         onClose={() => setIsMapPreviewOpen(false)}
-        direccion={isEditingDespacho ? editDireccion : (cotizacion.direccion_entrega || '')}
-        puntoReferencia={isEditingDespacho ? editPuntoRef : (cotizacion.punto_referencia || '')}
-        mapsUrl={isEditingDespacho ? editMapsUrl : (cotizacion.maps_url || '')}
+        direccion={
+          mapModalSource === 'convert'
+            ? direccion
+            : mapModalSource === 'edit' || isEditingDespacho
+            ? editDireccion
+            : cotizacion.direccion_entrega || ''
+        }
+        puntoReferencia={
+          mapModalSource === 'convert'
+            ? puntoReferencia
+            : mapModalSource === 'edit' || isEditingDespacho
+            ? editPuntoRef
+            : cotizacion.punto_referencia || ''
+        }
+        mapsUrl={
+          mapModalSource === 'convert'
+            ? convertMapsUrl
+            : mapModalSource === 'edit' || isEditingDespacho
+            ? editMapsUrl
+            : cotizacion.maps_url || ''
+        }
         clienteNombre={cotizacion.cliente_nombre}
-        zonaNombre={zonasDelivery.find(z => z.id === Number(isEditingDespacho ? editZonaId : cotizacion.zona_delivery_id))?.nombre}
+        zonaNombre={
+          zonasDelivery.find(
+            (z) =>
+              z.id ===
+              Number(
+                mapModalSource === 'convert'
+                  ? zonaDeliveryId
+                  : mapModalSource === 'edit' || isEditingDespacho
+                  ? editZonaId
+                  : cotizacion.zona_delivery_id
+              )
+          )?.nombre
+        }
+        subtotalPedido={cotizacion.subtotal}
         onSave={handleApplyLocationFromMap}
       />
 
