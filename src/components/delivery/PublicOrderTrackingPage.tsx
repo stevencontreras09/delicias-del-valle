@@ -707,6 +707,21 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
   const saldoPendiente = Number(pedido.saldo_pendiente) || 0;
   const safeItems = Array.isArray(pedido.items) ? pedido.items : [];
   const deliveryPin = deliveryMeta?.pinEntrega || generateOrderDeliveryPin(pedido.id, pedido.numero_factura);
+
+  // Seguridad: si el enlace se abre desde un dispositivo con sesión activa de rol 'delivery', ocultar el PIN
+  let isDeliveryStaffViewer = false;
+  if (typeof window !== 'undefined') {
+    try {
+      const saved =
+        localStorage.getItem('delicias_active_session_user') ||
+        localStorage.getItem('delicias_del_valle_session_user');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        isDeliveryStaffViewer = String(parsed?.rol || '').toLowerCase() === 'delivery';
+      }
+    } catch {}
+  }
+
   const driverWaUrl = pedido.repartidor_telefono
     ? generateClientToDriverWhatsAppUrl(pedido.repartidor_telefono, pedido)
     : '';
@@ -766,8 +781,12 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                 </p>
                 <p className="text-xs text-sky-50 font-medium mt-0.5">
                   {liveDistanceInfo && etaClockString
-                    ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString}) • Ten tu PIN ${deliveryPin} a mano.`
-                    : `Prepárate para recibir tu pedido en los próximos minutos • PIN: ${deliveryPin}`}
+                    ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString})${
+                        !isDeliveryStaffViewer ? ` • Ten tu PIN ${deliveryPin} a mano.` : ''
+                      }`
+                    : `Prepárate para recibir tu pedido en los próximos minutos${
+                        !isDeliveryStaffViewer ? ` • PIN: ${deliveryPin}` : ''
+                      }`}
                 </p>
               </div>
             </div>
@@ -1007,18 +1026,36 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
             </div>
 
             <div className="flex items-center gap-1.5 self-end sm:self-center">
-              {deliveryPin.split('').map((digit, i) => (
-                <span
-                  key={i}
-                  className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
-                    deliveryMeta?.pinVerificado
-                      ? 'bg-emerald-600 text-white border-emerald-700'
-                      : 'bg-crema text-chocolate-900 border-trigo-300'
-                  }`}
-                >
-                  {digit}
-                </span>
-              ))}
+              {isDeliveryStaffViewer ? (
+                <div className="flex flex-col items-end gap-1">
+                  <div className="flex items-center gap-1.5">
+                    {['•', '•', '•', '•'].map((dot, i) => (
+                      <span
+                        key={i}
+                        className="w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border bg-stone-100 text-stone-400 border-stone-300"
+                      >
+                        {dot}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="text-[10px] font-bold text-stone-500">
+                    Oculto para rol repartidor (solo cliente)
+                  </span>
+                </div>
+              ) : (
+                deliveryPin.split('').map((digit, i) => (
+                  <span
+                    key={i}
+                    className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
+                      deliveryMeta?.pinVerificado
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-crema text-chocolate-900 border-trigo-300'
+                    }`}
+                  >
+                    {digit}
+                  </span>
+                ))
+              )}
             </div>
           </div>
         )}
