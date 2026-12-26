@@ -87,6 +87,7 @@ export const DeliveryMode: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [mostrarHistoricoEntregas, setMostrarHistoricoEntregas] = useState<boolean>(false);
   const [careModalPedido, setCareModalPedido] = useState<Pedido | null>(null);
+  const [salidaModalPedido, setSalidaModalPedido] = useState<Pedido | null>(null);
   const [cobroModalPedido, setCobroModalPedido] = useState<Pedido | null>(null);
   const [mapModalPedido, setMapModalPedido] = useState<Pedido | null>(null);
 
@@ -437,8 +438,8 @@ export const DeliveryMode: React.FC = () => {
     };
   }, []);
 
-  // Manejador para marcar "Salir a Entregar"
-  const handleIniciarRuta = (pedido: Pedido) => {
+  // Manejador para marcar "Salir a Entregar" (exige Foto Inicial del producto antes de salir)
+  const ejecutarInicioRuta = (pedido: Pedido) => {
     if (!enRutaIds.includes(pedido.id)) {
       const updatedIds = [...enRutaIds, pedido.id];
       enRutaIdsRef.current = updatedIds;
@@ -451,7 +452,17 @@ export const DeliveryMode: React.FC = () => {
     if (!isTransmittingGps) {
       startGpsTransmission(pedido.id);
     }
-    showToast('info', '¡Ruta Iniciada!', `Vas en camino a entregar el pedido #${pedido.numero_factura}.`);
+    setSalidaModalPedido(null);
+    showToast('info', '¡Ruta Iniciada!', `Foto verificada. Vas en camino a entregar el pedido #${pedido.numero_factura}.`);
+  };
+
+  const handleIniciarRuta = (pedido: Pedido) => {
+    const hasSalidaPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoSalidaUrl);
+    if (!hasSalidaPhoto) {
+      setSalidaModalPedido(pedido);
+      return;
+    }
+    ejecutarInicioRuta(pedido);
   };
 
   // Manejador para completar la entrega (abre modal de confirmación con PIN seguro, foto y cobro)
@@ -479,6 +490,16 @@ export const DeliveryMode: React.FC = () => {
   };
 
   const finalizarEntrega = async (pedidoId: number) => {
+    const hasSalidaPhoto = Boolean(deliveryMetaMap[String(pedidoId)]?.fotoSalidaUrl);
+    if (!hasSalidaPhoto) {
+      showToast(
+        'error',
+        '📸 Foto Inicial Obligatoria',
+        'Falta la foto de salida del producto. Tómala antes de cerrar la entrega.'
+      );
+      return;
+    }
+
     const hasDeliveryPhoto = Boolean(deliveryMetaMap[String(pedidoId)]?.fotoEntregaUrl);
     if (!hasDeliveryPhoto) {
       showToast(
@@ -498,10 +519,10 @@ export const DeliveryMode: React.FC = () => {
     setPinInput('');
     showToast(
       'success',
-      pinVerified ? '¡Entrega Verificada con Foto y PIN!' : '¡Entrega Confirmada con Foto!',
+      pinVerified ? '¡Entrega Verificada con Fotos y PIN!' : '¡Entrega Confirmada con Fotos!',
       pinVerified
-        ? 'La foto de entrega y el PIN del cliente fueron validados correctamente.'
-        : 'El pedido quedó marcado como entregado con fotografía de respaldo.'
+        ? 'Las fotos de salida/entrega y el PIN del cliente fueron validados correctamente.'
+        : 'El pedido quedó marcado como entregado con fotos de salida y entrega.'
     );
     try {
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
@@ -509,12 +530,15 @@ export const DeliveryMode: React.FC = () => {
   };
 
   const finalizarEntregaConCobro = async (pedido: Pedido) => {
+    const hasSalidaPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoSalidaUrl);
     const hasDeliveryPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoEntregaUrl);
-    if (!hasDeliveryPhoto) {
+    if (!hasSalidaPhoto || !hasDeliveryPhoto) {
       showToast(
         'error',
-        '📸 Foto de Entrega Obligatoria',
-        'Debes tomar una foto de confirmación antes de registrar el cobro y cerrar la entrega.'
+        '📸 Fotos Obligatorias Pendientes',
+        !hasSalidaPhoto
+          ? 'Falta la foto inicial de salida del producto antes de registrar el cobro.'
+          : 'Debes tomar una foto de confirmación de entrega antes de registrar el cobro.'
       );
       return;
     }
@@ -1056,7 +1080,7 @@ export const DeliveryMode: React.FC = () => {
                         ) : (
                           <Camera className="w-3.5 h-3.5" />
                         )}
-                        <span>{orderMeta?.fotoSalidaUrl ? '✓ Foto Salida' : 'Foto Salida'}</span>
+                        <span>{orderMeta?.fotoSalidaUrl ? '✓ Foto Salida' : 'Foto Salida *'}</span>
                       </button>
 
                       <button
@@ -1345,7 +1369,150 @@ export const DeliveryMode: React.FC = () => {
         className="hidden"
       />
 
-      {/* MODAL: Confirmación de Entrega (PIN Seguro, Foto de Entrega y Cobro) */}
+      {/* MODAL: Verificación Inicial Obligatoria al Salir del Taller */}
+      {salidaModalPedido && (() => {
+        const salidaMeta = deliveryMetaMap[String(salidaModalPedido.id)];
+        const hasSalidaPhoto = Boolean(salidaMeta?.fotoSalidaUrl);
+        const isUploadingSalidaModal = uploadingPhotoKey === `${salidaModalPedido.id}-salida`;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+            <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-sm w-full shadow-2xl border-2 border-sky-300 space-y-4 animate-scale-in max-h-[92vh] overflow-y-auto">
+              <div className="text-center">
+                <div className="w-14 h-14 bg-sky-100 text-sky-700 rounded-full flex items-center justify-center mx-auto mb-2 shadow-inner">
+                  <Camera className="w-7 h-7" />
+                </div>
+                <h3 className="text-lg font-black text-chocolate-900 font-serif">
+                  Foto Inicial Obligatoria
+                </h3>
+                <p className="text-xs text-chocolate-600 mt-0.5">
+                  Confirma que retiras el producto correcto antes de iniciar el recorrido.
+                </p>
+              </div>
+
+              {/* Resumen del producto a retirar para verificar que corresponde al cliente */}
+              <div className="bg-canvas p-3.5 rounded-2xl border border-trigo-200 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between border-b border-trigo-100 pb-1.5">
+                  <span className="font-mono font-black text-chocolate-900">
+                    #{salidaModalPedido.numero_factura}
+                  </span>
+                  <span className="font-bold text-frambuesa-700 truncate max-w-[170px]">
+                    {salidaModalPedido.cliente_nombre}
+                  </span>
+                </div>
+                <div className="space-y-1 pt-0.5">
+                  {salidaModalPedido.items.map((it, idx) => (
+                    <div key={idx} className="text-chocolate-800 font-medium">
+                      • {it.cantidad}x <strong>{it.receta_nombre}</strong> ({formatDisplayTamano(it.tamano_porciones)})
+                    </div>
+                  ))}
+                  {salidaModalPedido.items.some((i) => i.dedicatoria) && (
+                    <p className="text-[11px] text-frambuesa-700 italic">
+                      Dedicatoria: "{salidaModalPedido.items.find((i) => i.dedicatoria)?.dedicatoria}"
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Captura de Foto de Salida */}
+              <div
+                className={`p-3.5 rounded-2xl border-2 space-y-2.5 transition-all ${
+                  hasSalidaPhoto
+                    ? 'bg-emerald-50/80 border-emerald-300'
+                    : 'bg-rose-50/80 border-rose-300 border-dashed'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  {salidaMeta?.fotoSalidaUrl ? (
+                    <img
+                      src={salidaMeta.fotoSalidaUrl}
+                      alt="Producto en salida"
+                      className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-400 shrink-0 cursor-pointer"
+                      onClick={() =>
+                        setPreviewPhotoModal({
+                          url: salidaMeta.fotoSalidaUrl!,
+                          title: `Foto Inicial — #${salidaModalPedido.numero_factura}`,
+                        })
+                      }
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-xl bg-white border border-rose-200 flex items-center justify-center text-rose-500 shrink-0">
+                      <Camera className="w-6 h-6" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-xs font-black text-chocolate-900 flex items-center gap-1.5">
+                      <span>Foto del Producto</span>
+                      <span
+                        className={`text-[9px] uppercase px-1.5 py-0.5 rounded-full font-black ${
+                          hasSalidaPhoto ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                        }`}
+                      >
+                        {hasSalidaPhoto ? 'Lista ✓' : 'Obligatoria'}
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] block mt-0.5 font-medium ${
+                        hasSalidaPhoto ? 'text-emerald-800' : 'text-rose-700'
+                      }`}
+                    >
+                      {hasSalidaPhoto
+                        ? 'Verificada. El cliente también verá su pedido listo.'
+                        : 'Toma una foto del pastel/caja antes de salir del taller.'}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => triggerDeliveryPhotoCapture(salidaModalPedido.id, 'salida')}
+                  disabled={isUploadingSalidaModal}
+                  className={`w-full py-2.5 px-3 rounded-xl text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-60 ${
+                    hasSalidaPhoto
+                      ? 'bg-chocolate-700 hover:bg-chocolate-800'
+                      : 'bg-frambuesa-600 hover:bg-frambuesa-700 ring-2 ring-rose-300'
+                  }`}
+                >
+                  {isUploadingSalidaModal ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Camera className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isUploadingSalidaModal
+                      ? 'Guardando fotografía...'
+                      : hasSalidaPhoto
+                      ? 'Tomar otra foto'
+                      : '📸 Tomar Foto de Salida (Obligatoria)'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={!hasSalidaPhoto || isUploadingSalidaModal}
+                  onClick={() => ejecutarInicioRuta(salidaModalPedido)}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-sky-600 hover:bg-sky-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Truck className="w-4 h-4" />
+                  <span>Confirmar Salida e Iniciar Reparto</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSalidaModalPedido(null)}
+                  className="w-full py-2 text-center text-xs text-chocolate-500 hover:text-chocolate-800 font-bold"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: Confirmación de Entrega (PIN Seguro, Foto de Salida/Entrega Obligatorias y Cobro) */}
       {cobroModalPedido && (() => {
         const modalFlete = Number(cobroModalPedido.costo_delivery ?? cobroModalPedido.costo_envio ?? 0);
         const modalSaldo = Number(cobroModalPedido.saldo_pendiente ?? 0);
@@ -1355,7 +1522,10 @@ export const DeliveryMode: React.FC = () => {
         const isPinMatch = cleanedPin.length === 4 && cleanedPin === expectedPin;
         const isPinWrong = cleanedPin.length === 4 && cleanedPin !== expectedPin;
         const modalMeta = deliveryMetaMap[String(cobroModalPedido.id)];
+        const hasSalidaPhoto = Boolean(modalMeta?.fotoSalidaUrl);
         const hasDeliveryPhoto = Boolean(modalMeta?.fotoEntregaUrl);
+        const hasAllRequiredPhotos = hasSalidaPhoto && hasDeliveryPhoto;
+        const isUploadingModalSalida = uploadingPhotoKey === `${cobroModalPedido.id}-salida`;
         const isUploadingModalPhoto = uploadingPhotoKey === `${cobroModalPedido.id}-entrega`;
 
         return (
@@ -1420,6 +1590,55 @@ export const DeliveryMode: React.FC = () => {
                   </p>
                 )}
               </div>
+
+              {/* Verificación de Foto Inicial de Salida (si no se había tomado aún) */}
+              {!hasSalidaPhoto ? (
+                <div className="p-3 rounded-2xl border-2 border-amber-300 border-dashed bg-amber-50/90 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                      <span>Foto Inicial de Salida</span>
+                      <span className="text-[9px] uppercase px-1.5 py-0.5 rounded-full bg-amber-600 text-white font-black">
+                        Obligatoria
+                      </span>
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-amber-800 font-medium">
+                    No se registró la foto inicial de salida para este pedido. Adjúntala para poder confirmar.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => triggerDeliveryPhotoCapture(cobroModalPedido.id, 'salida')}
+                    disabled={isUploadingModalSalida}
+                    className="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isUploadingModalSalida ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isUploadingModalSalida ? 'Guardando...' : '📸 Tomar Foto de Salida'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-bold">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Foto inicial de salida verificada</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhotoModal({
+                        url: modalMeta!.fotoSalidaUrl!,
+                        title: `Foto de Salida — #${cobroModalPedido.numero_factura}`,
+                      })
+                    }
+                    className="underline text-emerald-700 text-[10px]"
+                  >
+                    Ver
+                  </button>
+                </div>
+              )}
 
               {/* Foto de Entrega (OBLIGATORIA) */}
               <div
@@ -1499,9 +1718,13 @@ export const DeliveryMode: React.FC = () => {
                 </button>
               </div>
 
-              {!hasDeliveryPhoto && (
+              {!hasAllRequiredPhotos && (
                 <p className="text-[11px] font-bold text-rose-700 text-center bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
-                  ⚠️ Toma la foto de entrega para habilitar el botón de confirmación.
+                  ⚠️ {!hasSalidaPhoto && !hasDeliveryPhoto
+                    ? 'Toma la foto de salida y la foto de entrega para habilitar la confirmación.'
+                    : !hasSalidaPhoto
+                    ? 'Falta la foto inicial de salida para habilitar la confirmación.'
+                    : 'Toma la foto de entrega para habilitar el botón de confirmación.'}
                 </p>
               )}
 
@@ -1510,7 +1733,7 @@ export const DeliveryMode: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
+                      disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
                       onClick={() => finalizarEntregaConCobro(cobroModalPedido)}
                       className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                     >
@@ -1520,7 +1743,7 @@ export const DeliveryMode: React.FC = () => {
 
                     <button
                       type="button"
-                      disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
+                      disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
                       onClick={() => finalizarEntrega(cobroModalPedido.id)}
                       className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center disabled:opacity-45 disabled:cursor-not-allowed"
                     >
@@ -1530,7 +1753,7 @@ export const DeliveryMode: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    disabled={!hasDeliveryPhoto || isUploadingModalPhoto}
+                    disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
                     onClick={() => finalizarEntrega(cobroModalPedido.id)}
                     className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                   >
