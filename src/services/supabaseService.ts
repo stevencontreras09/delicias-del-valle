@@ -2,6 +2,12 @@ import { getSupabaseClient } from '../utils/supabaseClient';
 import { Insumo, Merma, Receta, Cotizacion, Pedido, Usuario, Cliente, FormatoPresentacion, ZonaDelivery, QuoteCustomOptions, BazaarEvent, CatalogProductItem, CatalogOrderRequest, FacturaGasto, Proveedor } from '../types';
 import { normalizeCodigoCotizacion, normalizeNumeroFactura, normalizeDocumentRefsInText } from '../utils/formatters';
 import { blobToDataUrl, compressReceiptImage } from '../utils/fiscalHelper';
+import {
+  WorkshopLocation,
+  DELICIAS_WORKSHOP_COORDS,
+  getSavedWorkshopCoords,
+  cacheWorkshopCoords,
+} from '../utils/routeOptimizer';
 
 export interface SyncResult {
   success: boolean;
@@ -2856,4 +2862,301 @@ export async function fetchPublicOrderForTracking(
     })),
     pagos: [],
   };
+}
+
+// ============================================================================
+// UBICACIÓN EDITABLE DEL TALLER + FOTOS DE VERIFICACIÓN + PIN DE ENTREGA
+// ============================================================================
+
+const WORKSHOP_LOCATION_CONFIG_KEY = 'workshop_location';
+const DELIVERY_META_CONFIG_KEY = 'delivery_tracking_meta';
+const DELIVERY_META_LOCAL_KEY = 'delicias_delivery_tracking_meta';
+
+export interface OrderDeliveryTrackingMeta {
+  pedidoId: number;
+  pinEntrega?: string;
+  pinVerificado?: boolean;
+  pinVerificadoAt?: string;
+  pinVerificadoPor?: string;
+  fotoSalidaUrl?: string;
+  fotoSalidaAt?: string;
+  fotoEntregaUrl?: string;
+  fotoEntregaAt?: string;
+  ultimaAlertaCercaniaAt?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Obtiene la ubicación exacta del Taller desde Supabase (o caché local / valor por defecto)
+ */
+export async function fetchWorkshopLocationFromSupabase(): Promise<WorkshopLocation> {
+  const cached = getSavedWorkshopCoords();
+  const client = getSupabaseClient();
+  if (!client) return cached;
+
+  try {
+    const { data: row } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', WORKSHOP_LOCATION_CONFIG_KEY)
+      .maybeSingle();
+
+    const v = row?.valor;
+    if (v && typeof v === 'object') {
+      const lat = Number(v.lat);
+      const lng = Number(v.lng);
+      if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        const resolved: WorkshopLocation = {
+          lat,
+          lng,
+          name: v.name || DELICIAS_WORKSHOP_COORDS.name,
+          address: v.address || DELICIAS_WORKSHOP_COORDS.address,
+          googleMapsUrl:
+            v.googleMapsUrl || `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`,
+          updatedAt: v.updatedAt,
+        };
+        cacheWorkshopCoords(resolved);
+        return resolved;
+      }
+    }
+  } catch (err) {
+    console.warn('No se pudo leer workshop_location de Supabase:', err);
+  }
+
+  return cached;
+}
+
+/**
+ * Guarda la ubicación exacta del Taller en Supabase para que rutas y clientes usen el pin real
+ */
+export async function saveWorkshopLocationInSupabase(
+  location: Omit<WorkshopLocation, 'googleMapsUrl'> & { googleMapsUrl?: string }
+): Promise<boolean> {
+  const normalized: WorkshopLocation = {
+    lat: Number(location.lat.toFixed(6)),
+    lng: Number(location.lng.toFixed(6)),
+    name: location.name || DELICIAS_WORKSHOP_COORDS.name,
+    address: location.address || DELICIAS_WORKSHOP_COORDS.address,
+    googleMapsUrl:
+      location.googleMapsUrl ||
+      `https://www.google.com/maps?q=${location.lat.toFixed(6)},${location.lng.toFixed(6)}`,
+    updatedAt: new Date().toISOString(),
+  };
+
+  cacheWorkshopCoords(normalized);
+
+  const client = getSupabaseClient();
+  if (!client) return true;
+
+  try {
+    const { error } = await client.from('configuracion').upsert(
+      {
+        clave: WORKSHOP_LOCATION_CONFIG_KEY,
+        valor: normalized,
+        updated_at: normalized.updatedAt,
+      },
+      { onConflict: 'clave' }
+    );
+    return !error;
+  } catch (err) {
+    console.warn('Error guardando workshop_location en Supabase:', err);
+    return false;
+  }
+}
+
+function readLocalDeliveryMetaMap(): Record<string, OrderDeliveryTrackingMeta> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DELIVERY_META_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function writeLocalDeliveryMetaMap(map: Record<string, OrderDeliveryTrackingMeta>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DELIVERY_META_LOCAL_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+/**
+ * Descarga el mapa de fotos y verificaciones PIN de entregas desde Supabase
+ */
+export async function fetchAllDeliveryMetaFromSupabase(): Promise<
+  Record<string, OrderDeliveryTrackingMeta>
+> {
+  const localMap = readLocalDeliveryMetaMap();
+  const client = getSupabaseClient();
+  if (!client) return localMap;
+
+  try {
+    const { data: row } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', DELIVERY_META_CONFIG_KEY)
+      .maybeSingle();
+
+    const remoteVal =
+      row?.valor && typeof row.valor === 'object' ? (row.valor as Record<string, OrderDeliveryTrackingMeta>) : {};
+
+    const merged: Record<string, OrderDeliveryTrackingMeta> = { ...localMap };
+    Object.entries(remoteVal).forEach(([k, v]) => {
+      merged[k] = { ...(merged[k] || {}), ...v };
+    });
+
+    writeLocalDeliveryMetaMap(merged);
+    return merged;
+  } catch (err) {
+    console.warn('Error cargando delivery_tracking_meta:', err);
+    return localMap;
+  }
+}
+
+/**
+ * Consulta la metadata de verificación (fotos de salida/entrega y PIN) para un pedido específico
+ */
+export async function fetchOrderDeliveryMetaFromSupabase(
+  pedidoId: number
+): Promise<OrderDeliveryTrackingMeta | null> {
+  const map = await fetchAllDeliveryMetaFromSupabase();
+  return map[String(pedidoId)] || null;
+}
+
+/**
+ * Guarda/actualiza la metadata de verificación (fotos de salida/entrega, PIN verificado, alertas) de un pedido
+ */
+export async function saveOrderDeliveryMetaInSupabase(
+  pedidoId: number,
+  patch: Partial<OrderDeliveryTrackingMeta>
+): Promise<OrderDeliveryTrackingMeta | null> {
+  const key = String(pedidoId);
+  const nowIso = new Date().toISOString();
+  const localMap = readLocalDeliveryMetaMap();
+  const nextEntry: OrderDeliveryTrackingMeta = {
+    ...(localMap[key] || { pedidoId }),
+    ...patch,
+    pedidoId,
+    updatedAt: nowIso,
+  };
+  localMap[key] = nextEntry;
+  writeLocalDeliveryMetaMap(localMap);
+
+  const client = getSupabaseClient();
+  if (!client) return nextEntry;
+
+  try {
+    const { data: row } = await client
+      .from('configuracion')
+      .select('valor')
+      .eq('clave', DELIVERY_META_CONFIG_KEY)
+      .maybeSingle();
+
+    const remoteMap: Record<string, OrderDeliveryTrackingMeta> =
+      row?.valor && typeof row.valor === 'object' ? { ...row.valor } : {};
+
+    remoteMap[key] = {
+      ...(remoteMap[key] || { pedidoId }),
+      ...patch,
+      pedidoId,
+      updatedAt: nowIso,
+    };
+
+    // Mantener el documento compacto conservando los últimos 120 pedidos con metadata
+    const entries = Object.entries(remoteMap);
+    if (entries.length > 120) {
+      entries.sort((a, b) =>
+        String(b[1]?.updatedAt || '').localeCompare(String(a[1]?.updatedAt || ''))
+      );
+      const trimmed = Object.fromEntries(entries.slice(0, 120));
+      writeLocalDeliveryMetaMap(trimmed);
+      await client.from('configuracion').upsert(
+        {
+          clave: DELIVERY_META_CONFIG_KEY,
+          valor: trimmed,
+          updated_at: nowIso,
+        },
+        { onConflict: 'clave' }
+      );
+      return trimmed[key] || nextEntry;
+    }
+
+    writeLocalDeliveryMetaMap(remoteMap);
+    await client.from('configuracion').upsert(
+      {
+        clave: DELIVERY_META_CONFIG_KEY,
+        valor: remoteMap,
+        updated_at: nowIso,
+      },
+      { onConflict: 'clave' }
+    );
+    return remoteMap[key];
+  } catch (err) {
+    console.warn('Error guardando delivery_tracking_meta en Supabase:', err);
+    return nextEntry;
+  }
+}
+
+/**
+ * Sube una foto de verificación de pastel (antes de salir o al entregar) a Supabase Storage
+ * con compresión automática y respaldo DataURL si Storage no está configurado.
+ */
+export async function uploadDeliveryPhotoToSupabase(
+  file: File,
+  pedidoId: number,
+  tipo: 'salida' | 'entrega'
+): Promise<{
+  success: boolean;
+  url?: string;
+  error?: string;
+}> {
+  let uploadBlob: Blob = file;
+  let finalMime = file.type || 'image/jpeg';
+
+  try {
+    if (file.type.startsWith('image/')) {
+      uploadBlob = await compressReceiptImage(file);
+      finalMime = 'image/jpeg';
+    }
+  } catch {
+    uploadBlob = file;
+  }
+
+  const client = getSupabaseClient();
+  const storagePath = `delivery/pedido_${pedidoId}/${tipo}_${Date.now()}.jpg`;
+
+  if (client) {
+    try {
+      const { error: uploadErr } = await client.storage
+        .from(COMPROBANTES_BUCKET)
+        .upload(storagePath, uploadBlob, {
+          contentType: finalMime,
+          upsert: false,
+        });
+
+      if (!uploadErr) {
+        const { data: pubData } = client.storage
+          .from(COMPROBANTES_BUCKET)
+          .getPublicUrl(storagePath);
+        if (pubData?.publicUrl) {
+          return { success: true, url: pubData.publicUrl };
+        }
+      }
+    } catch (err) {
+      console.warn('Storage no disponible para foto de delivery, usando fallback comprimido:', err);
+    }
+  }
+
+  try {
+    const dataUrl = await blobToDataUrl(uploadBlob);
+    return { success: true, url: dataUrl };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'No se pudo procesar la fotografía.',
+    };
+  }
 }

@@ -5,16 +5,26 @@ import { getSupabaseClient } from '../../utils/supabaseClient';
 import {
   fetchPublicOrderForTracking,
   fetchDriverLiveTrackingFromSupabase,
+  fetchWorkshopLocationFromSupabase,
+  fetchOrderDeliveryMetaFromSupabase,
   DriverLiveLocation,
+  OrderDeliveryTrackingMeta,
 } from '../../services/supabaseService';
 import { Pedido } from '../../types';
 import { formatCurrency, formatDate, formatDisplayTamano } from '../../utils/formatters';
 import {
   DELICIAS_WORKSHOP_COORDS,
+  WorkshopLocation,
+  getSavedWorkshopCoords,
   calculateHaversineDistanceKm,
   extractCoordsFromPedido,
   fetchRoadRouteGeometry,
 } from '../../utils/routeOptimizer';
+import {
+  generateOrderDeliveryPin,
+  generateClientToDriverWhatsAppUrl,
+  generateClientToWorkshopWhatsAppUrl,
+} from '../../utils/deliveryHelper';
 import {
   Cake,
   Flame,
@@ -22,6 +32,7 @@ import {
   CheckCircle2,
   MapPin,
   Phone,
+  MessageSquare,
   Share2,
   AlertCircle,
   Check,
@@ -30,6 +41,13 @@ import {
   RefreshCw,
   Layers,
   Store,
+  Bell,
+  KeyRound,
+  Camera,
+  Snowflake,
+  ShieldCheck,
+  Clock,
+  X,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
@@ -85,6 +103,23 @@ const escapeHtml = (value: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+const formatSignalAge = (timestampMs: number, nowMs: number): { label: string; tone: 'fresh' | 'warm' | 'stale' } => {
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 10) return { label: 'Actualizado hace unos segundos', tone: 'fresh' };
+  if (diffSec < 45) return { label: `Actualizado hace ${diffSec} s`, tone: 'fresh' };
+  if (diffSec < 180) {
+    const mins = Math.max(1, Math.round(diffSec / 60));
+    return { label: `Actualizado hace ${mins} min`, tone: 'warm' };
+  }
+  const mins = Math.round(diffSec / 60);
+  return { label: `Última señal hace ${mins} min`, tone: 'stale' };
+};
+
+const formatEstimatedClockTime = (minutesFromNow: number, nowMs: number): string => {
+  const arrival = new Date(nowMs + minutesFromNow * 60 * 1000);
+  return arrival.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit', hour12: true });
+};
+
 export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = ({
   orderQuery,
   pedidoIdParam = null,
@@ -97,6 +132,16 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
   const [copiedLink, setCopiedLink] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [mapLayerType, setMapLayerType] = useState<'roadmap' | 'hybrid'>('roadmap');
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  // Ubicación del taller (configurable desde la app)
+  const [workshopLocation, setWorkshopLocation] = useState<WorkshopLocation>(() =>
+    getSavedWorkshopCoords()
+  );
+
+  // Metadata de entrega (fotos de salida/entrega + estado de PIN)
+  const [deliveryMeta, setDeliveryMeta] = useState<OrderDeliveryTrackingMeta | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; title: string } | null>(null);
 
   // Coordenadas del cliente geocodificadas automáticamente si el pedido solo tenía dirección escrita
   const [geocodedClientCoords, setGeocodedClientCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -112,11 +157,27 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
   const mapInstanceRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const overlayGroupRef = useRef<L.LayerGroup | null>(null);
-  const hasFittedBoundsRef = useRef<boolean>(false);
 
   const supabase = getSupabaseClient();
 
-  // 1. Cargar pedido público (con pedido_items + ubicaciones_gps_meta) y posición GPS persistida del repartidor
+  // Reloj ligero cada 5s para mantener fresco el contador "Actualizado hace X s" y la hora estimada
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Cargar ubicación personalizada del taller
+  useEffect(() => {
+    let active = true;
+    fetchWorkshopLocationFromSupabase().then((loc) => {
+      if (active && loc) setWorkshopLocation(loc);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 1. Cargar pedido público (con pedido_items + ubicaciones_gps_meta), GPS persistido y fotos/PIN
   const loadPedido = useCallback(
     async (silent = false) => {
       if (!orderQuery && !pedidoIdParam) return;
@@ -136,14 +197,13 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           setNotFound(false);
           setLastUpdated(new Date());
 
-          // Consultar inmediatamente si el repartidor ya tiene señal GPS activa en Supabase
-          const liveLoc = await fetchDriverLiveTrackingFromSupabase(
-            found.id,
-            found.repartidor_nombre
-          );
-          if (liveLoc) {
-            setDriverCoords(liveLoc);
-          }
+          const [liveLoc, orderMeta] = await Promise.all([
+            fetchDriverLiveTrackingFromSupabase(found.id, found.repartidor_nombre),
+            fetchOrderDeliveryMetaFromSupabase(found.id),
+          ]);
+
+          if (liveLoc) setDriverCoords(liveLoc);
+          if (orderMeta) setDeliveryMeta(orderMeta);
         } else {
           setNotFound(true);
           setPedido(null);
@@ -208,6 +268,9 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
               };
             });
             setLastUpdated(new Date());
+            void fetchOrderDeliveryMetaFromSupabase(pedido.id).then((m) => {
+              if (m) setDeliveryMeta(m);
+            });
           }
         }
       )
@@ -225,7 +288,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     const pedidoId = pedido.id;
     const driverAssigned = pedido.repartidor_nombre;
 
-    // Respaldo inmediato de caché local (útil si el cliente/repartidor prueba en el mismo dispositivo)
+    // Respaldo inmediato de caché local
     try {
       const cached = localStorage.getItem('delicias_driver_live_coords');
       if (cached) {
@@ -282,17 +345,24 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
             active: true,
           });
           setLastUpdated(new Date());
+          setNowTick(Date.now());
         }
       })
       .subscribe();
 
-    // Refresco periódico cada 12 segundos por si el navegador móvil pausa WebSockets en segundo plano
+    // Refresco periódico cada 12 segundos (GPS + fotos/PIN) por si el navegador móvil pausa WebSockets
     const pollInterval = window.setInterval(async () => {
       if (document.hidden) return;
-      const latest = await fetchDriverLiveTrackingFromSupabase(pedidoId, driverAssigned);
+      const [latest, latestMeta] = await Promise.all([
+        fetchDriverLiveTrackingFromSupabase(pedidoId, driverAssigned),
+        fetchOrderDeliveryMetaFromSupabase(pedidoId),
+      ]);
       if (latest) {
         setDriverCoords(latest);
         setLastUpdated(new Date());
+      }
+      if (latestMeta) {
+        setDeliveryMeta(latestMeta);
       }
     }, 12000);
 
@@ -322,7 +392,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     const controller = new AbortController();
     const q = encodeURIComponent(`${rawAddr}, República Dominicana`);
     fetch(
-      `https://photon.komoot.io/api/?q=${q}&lat=${DELICIAS_WORKSHOP_COORDS.lat}&lon=${DELICIAS_WORKSHOP_COORDS.lng}&limit=1`,
+      `https://photon.komoot.io/api/?q=${q}&lat=${workshopLocation.lat}&lon=${workshopLocation.lng}&limit=1`,
       { signal: controller.signal }
     )
       .then((res) => (res.ok ? res.json() : null))
@@ -339,7 +409,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       .catch(() => {});
 
     return () => controller.abort();
-  }, [pedido, directClientCoords]);
+  }, [pedido, directClientCoords, workshopLocation.lat, workshopLocation.lng]);
 
   const clientCoords = directClientCoords || geocodedClientCoords;
 
@@ -380,12 +450,12 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       };
     }
     return {
-      lat: DELICIAS_WORKSHOP_COORDS.lat,
-      lng: DELICIAS_WORKSHOP_COORDS.lng,
-      label: DELICIAS_WORKSHOP_COORDS.name,
+      lat: workshopLocation.lat || DELICIAS_WORKSHOP_COORDS.lat,
+      lng: workshopLocation.lng || DELICIAS_WORKSHOP_COORDS.lng,
+      label: workshopLocation.name || DELICIAS_WORKSHOP_COORDS.name,
       isLiveDriver: false,
     };
-  }, [driverCoords, pedido?.repartidor_nombre]);
+  }, [driverCoords, pedido?.repartidor_nombre, workshopLocation]);
 
   // Distancia y tiempo estimado (prioriza OSRM real, con fallback Haversine)
   const liveDistanceInfo = useMemo(() => {
@@ -401,6 +471,26 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     const mins = Math.max(2, Math.round((roadDist / 22) * 60));
     return { km: roadDist, minutes: mins };
   }, [clientCoords, routeOrigin.lat, routeOrigin.lng, roadMetrics]);
+
+  // Alerta de cercanía (<= 0.5 km o <= 5 min con GPS activo, o alerta manual reciente < 15 min)
+  const isDriverNearby = Boolean(
+    !isEntregado &&
+      ((routeOrigin.isLiveDriver &&
+        liveDistanceInfo &&
+        (liveDistanceInfo.km <= 0.5 || liveDistanceInfo.minutes <= 5)) ||
+        (deliveryMeta?.ultimaAlertaCercaniaAt &&
+          nowTick - new Date(deliveryMeta.ultimaAlertaCercaniaAt).getTime() < 1000 * 60 * 15))
+  );
+
+  const etaClockString = useMemo(() => {
+    if (!liveDistanceInfo) return null;
+    return formatEstimatedClockTime(liveDistanceInfo.minutes, nowTick);
+  }, [liveDistanceInfo, nowTick]);
+
+  const signalAgeInfo = useMemo(() => {
+    if (!driverCoords?.timestamp) return null;
+    return formatSignalAge(driverCoords.timestamp, nowTick);
+  }, [driverCoords?.timestamp, nowTick]);
 
   // Enlace externo a Google Maps con la ruta trazada origen -> destino
   const externalRouteUrl = useMemo(() => {
@@ -428,7 +518,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       ? [driverCoords.lat, driverCoords.lng]
       : clientCoords
       ? [clientCoords.lat, clientCoords.lng]
-      : [DELICIAS_WORKSHOP_COORDS.lat, DELICIAS_WORKSHOP_COORDS.lng];
+      : [workshopLocation.lat, workshopLocation.lng];
 
     const map = L.map(mapContainerRef.current, {
       center: initialCenter,
@@ -454,7 +544,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     mapInstanceRef.current = map;
     tileLayerRef.current = tileLayer;
     overlayGroupRef.current = group;
-    hasFittedBoundsRef.current = false;
 
     const timer = window.setTimeout(() => map.invalidateSize(), 200);
     let resizeObserver: ResizeObserver | null = null;
@@ -470,7 +559,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       mapInstanceRef.current = null;
       tileLayerRef.current = null;
       overlayGroupRef.current = null;
-      hasFittedBoundsRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showRouteMap]);
@@ -496,7 +584,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
     const boundsPoints: [number, number][] = [];
 
-    // Pin de Origen (Repartidor en vivo o Taller Central)
     const originPos: [number, number] = [routeOrigin.lat, routeOrigin.lng];
     boundsPoints.push(originPos);
     L.marker(originPos, {
@@ -512,7 +599,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
       )
       .addTo(group);
 
-    // Pin del Cliente y trazado de ruta
     if (clientCoords) {
       const destPos: [number, number] = [clientCoords.lat, clientCoords.lng];
       boundsPoints.push(destPos);
@@ -528,7 +614,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
         )
         .addTo(group);
 
-      // Polilínea inmediata de respaldo mientras llega la ruta real por calles
       const routeColor = routeOrigin.isLiveDriver ? '#0284c7' : '#E91E63';
       const fallbackLine = L.polyline([originPos, destPos], {
         color: routeColor,
@@ -558,7 +643,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
     if (boundsPoints.length >= 2) {
       map.fitBounds(L.latLngBounds(boundsPoints), { padding: [42, 42], maxZoom: 16 });
-      hasFittedBoundsRef.current = true;
     } else if (boundsPoints.length === 1) {
       map.setView(boundsPoints[0], 15);
     }
@@ -622,6 +706,11 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
   const saldoPendiente = Number(pedido.saldo_pendiente) || 0;
   const safeItems = Array.isArray(pedido.items) ? pedido.items : [];
+  const deliveryPin = deliveryMeta?.pinEntrega || generateOrderDeliveryPin(pedido.id, pedido.numero_factura);
+  const driverWaUrl = pedido.repartidor_telefono
+    ? generateClientToDriverWhatsAppUrl(pedido.repartidor_telefono, pedido)
+    : '';
+  const workshopWaUrl = generateClientToWorkshopWhatsAppUrl(pedido);
 
   return (
     <div className="min-h-screen bg-canvas text-chocolate-900 py-6 px-4 sm:px-6">
@@ -664,6 +753,27 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         </div>
 
+        {/* BANNER DE ALERTA DE CERCANÍA (< 5 min o < 500 m) */}
+        {isDriverNearby && (
+          <div className="bg-gradient-to-r from-sky-600 to-emerald-600 text-white p-4 rounded-3xl shadow-lg border border-sky-400/50 flex items-center justify-between gap-3 animate-fade-in">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 animate-bounce">
+                <Bell className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <p className="text-sm font-black tracking-tight">
+                  ¡Tu repartidor está muy cerca!
+                </p>
+                <p className="text-xs text-sky-50 font-medium mt-0.5">
+                  {liveDistanceInfo && etaClockString
+                    ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString}) • Ten tu PIN ${deliveryPin} a mano.`
+                    : `Prepárate para recibir tu pedido en los próximos minutos • PIN: ${deliveryPin}`}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Stepper Visual de Estado del Pedido */}
         <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-5">
           <div className="flex items-center justify-between border-b border-trigo-100 pb-3">
@@ -695,7 +805,6 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
             </button>
           </div>
 
-          {/* Stepper Gráfico de 4 Pasos */}
           <div className="grid grid-cols-4 gap-2 text-center">
             <div className="space-y-1.5">
               <div
@@ -751,7 +860,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         </div>
 
-        {/* Mapa Interactivo de Ruta de Entrega (Siempre visible para pedidos a domicilio) */}
+        {/* Mapa Interactivo de Ruta de Entrega con ETA exacta e indicador de señal fresca */}
         {showRouteMap && (
           <div className="bg-white p-4 sm:p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3">
             <div className="flex items-start justify-between gap-2">
@@ -778,7 +887,9 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                   {liveDistanceInfo ? (
                     <p className="text-xs text-sky-700 font-bold">
                       {routeOrigin.isLiveDriver
-                        ? `A ~${liveDistanceInfo.minutes} min de tu dirección (${liveDistanceInfo.km} km restantes)`
+                        ? `A ~${liveDistanceInfo.minutes} min (${liveDistanceInfo.km} km)${
+                            etaClockString ? ` • Llega aprox. ${etaClockString}` : ''
+                          }`
                         : `Trayecto desde el taller: ~${liveDistanceInfo.minutes} min (${liveDistanceInfo.km} km)`}
                     </p>
                   ) : (
@@ -800,7 +911,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                 )}
             </div>
 
-            {/* Mapa Interactivo Leaflet con Google Maps Tiles + Respaldo OpenStreetMap */}
+            {/* Mapa Interactivo Leaflet */}
             <div className="relative rounded-2xl overflow-hidden border border-trigo-300 shadow-xs">
               <div ref={mapContainerRef} className="w-full h-[300px] z-0" />
 
@@ -814,27 +925,37 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                 <span>{mapLayerType === 'roadmap' ? 'Satélite' : 'Calles'}</span>
               </button>
 
+              {/* Indicador de Señal Fresca */}
               <div className="absolute bottom-2.5 left-2.5 z-[400] bg-white/95 backdrop-blur-md px-2.5 py-1 rounded-lg border border-trigo-200 text-[10px] text-chocolate-800 font-bold flex items-center gap-1.5 shadow-sm">
                 <span
                   className={`w-2 h-2 rounded-full inline-block ${
                     routeOrigin.isLiveDriver
-                      ? 'bg-emerald-500 animate-ping'
+                      ? signalAgeInfo?.tone === 'stale'
+                        ? 'bg-slate-400'
+                        : signalAgeInfo?.tone === 'warm'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500 animate-ping'
                       : 'bg-amber-500'
                   }`}
                 ></span>
                 <span>
-                  {routeOrigin.isLiveDriver
-                    ? 'Transmisión GPS en vivo activa'
+                  {routeOrigin.isLiveDriver && signalAgeInfo
+                    ? `GPS activo • ${signalAgeInfo.label}`
                     : 'Esperando inicio de GPS del repartidor'}
                 </span>
               </div>
             </div>
 
-            {/* Leyenda y enlace directo a Google Maps */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
               <div className="flex items-center gap-3 text-chocolate-700 font-semibold">
                 <span>{routeOrigin.isLiveDriver ? '🛵 Repartidor' : '🏬 Taller'}</span>
                 {clientCoords && <span>🏠 Tu entrega</span>}
+                {etaClockString && routeOrigin.isLiveDriver && (
+                  <span className="inline-flex items-center gap-1 text-sky-700 font-bold">
+                    <Clock className="w-3 h-3" />
+                    {etaClockString}
+                  </span>
+                )}
               </div>
 
               {externalRouteUrl && (
@@ -852,7 +973,139 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         )}
 
-        {/* Datos de Entrega y Repartidor */}
+        {/* PIN DE ENTREGA SEGURA (4 dígitos) */}
+        {isDeliveryOrder && currentStep !== -1 && (
+          <div
+            className={`p-4 sm:p-5 rounded-3xl border shadow-warm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              deliveryMeta?.pinVerificado
+                ? 'bg-emerald-50 border-emerald-300'
+                : 'bg-white border-trigo-200'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  deliveryMeta?.pinVerificado
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-frambuesa-50 text-frambuesa-600 border border-frambuesa-200'
+                }`}
+              >
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-chocolate-900">
+                  {deliveryMeta?.pinVerificado
+                    ? 'Entrega Verificada con PIN Seguro'
+                    : 'Tu PIN de Entrega Segura'}
+                </h3>
+                <p className="text-[11px] text-chocolate-600 mt-0.5">
+                  {deliveryMeta?.pinVerificado
+                    ? 'Tu código fue confirmado al momento de recibir el pedido.'
+                    : 'Comparte este código con tu repartidor al recibir tu pedido para confirmar la entrega.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 self-end sm:self-center">
+              {deliveryPin.split('').map((digit, i) => (
+                <span
+                  key={i}
+                  className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
+                    deliveryMeta?.pinVerificado
+                      ? 'bg-emerald-600 text-white border-emerald-700'
+                      : 'bg-crema text-chocolate-900 border-trigo-300'
+                  }`}
+                >
+                  {digit}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* FOTOS DE CONFIANZA: Pastel antes de salir + Prueba de entrega */}
+        {(deliveryMeta?.fotoSalidaUrl || deliveryMeta?.fotoEntregaUrl) && (
+          <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-3">
+            <div className="flex items-center gap-2 border-b border-trigo-100 pb-2.5">
+              <Camera className="w-4 h-4 text-frambuesa-600" />
+              <h3 className="text-xs font-black uppercase text-chocolate-800 tracking-wider">
+                Verificación Visual de tu Pedido
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {deliveryMeta.fotoSalidaUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxPhoto({
+                      url: deliveryMeta.fotoSalidaUrl!,
+                      title: 'Tu pastel listo al salir del taller',
+                    })
+                  }
+                  className="text-left rounded-2xl overflow-hidden border border-trigo-200 hover:border-frambuesa-400 bg-canvas transition group cursor-pointer"
+                >
+                  <img
+                    src={deliveryMeta.fotoSalidaUrl}
+                    alt="Pastel listo al salir"
+                    className="w-full h-44 object-cover group-hover:scale-[1.02] transition-transform"
+                  />
+                  <div className="p-2.5">
+                    <span className="text-xs font-black text-chocolate-900 block">
+                      📸 Pastel listo antes de salir
+                    </span>
+                    {deliveryMeta.fotoSalidaAt && (
+                      <span className="text-[10px] text-chocolate-500">
+                        Tomada a las{' '}
+                        {new Date(deliveryMeta.fotoSalidaAt).toLocaleTimeString('es-DO', {
+                          hour: 'numeric',
+                          minute: '2-digit',
+                          hour12: true,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              )}
+
+              {deliveryMeta.fotoEntregaUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxPhoto({
+                      url: deliveryMeta.fotoEntregaUrl!,
+                      title: 'Confirmación fotográfica de entrega',
+                    })
+                  }
+                  className="text-left rounded-2xl overflow-hidden border border-emerald-200 hover:border-emerald-400 bg-emerald-50/40 transition group cursor-pointer"
+                >
+                  <img
+                    src={deliveryMeta.fotoEntregaUrl}
+                    alt="Foto de entrega"
+                    className="w-full h-44 object-cover group-hover:scale-[1.02] transition-transform"
+                  />
+                  <div className="p-2.5">
+                    <span className="text-xs font-black text-emerald-900 block">
+                      ✅ Foto de Entrega Confirmada
+                    </span>
+                    {deliveryMeta.fotoEntregaAt && (
+                      <span className="text-[10px] text-emerald-700">
+                        Entregado a las{' '}
+                        {new Date(deliveryMeta.fotoEntregaAt).toLocaleTimeString('es-DO', {
+                          hour: 'numeric',
+                          minute: '2-digit',
+                          hour12: true,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Datos de Entrega, Repartidor y Contacto Directo */}
         <div className="bg-white p-5 rounded-3xl border border-trigo-200 shadow-warm space-y-4">
           <div className="flex items-center justify-between border-b border-trigo-100 pb-3">
             <div className="flex items-center gap-2">
@@ -878,9 +1131,9 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           )}
 
           {(pedido.repartidor_nombre || driverCoords?.driverName) && (
-            <div className="p-3 rounded-2xl bg-crema/70 border border-trigo-200 flex items-center justify-between gap-3">
+            <div className="p-3 rounded-2xl bg-crema/70 border border-trigo-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-full bg-chocolate-700 text-white flex items-center justify-center font-bold text-xs">
+                <div className="w-9 h-9 rounded-full bg-chocolate-700 text-white flex items-center justify-center font-bold text-sm">
                   🛵
                 </div>
                 <div>
@@ -894,16 +1147,84 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
               </div>
 
               {pedido.repartidor_telefono && (
-                <a
-                  href={`tel:${pedido.repartidor_telefono.replace(/\D/g, '')}`}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span>Llamar</span>
-                </a>
+                <div className="flex items-center gap-1.5">
+                  <a
+                    href={`tel:${pedido.repartidor_telefono.replace(/\D/g, '')}`}
+                    className="px-3 py-1.5 bg-chocolate-700 hover:bg-chocolate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Llamar</span>
+                  </a>
+                  {driverWaUrl && (
+                    <a
+                      href={driverWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-[#25D366] hover:bg-[#1EBE5D] text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                  )}
+                </div>
               )}
             </div>
           )}
+
+          {/* Contacto Directo con el Taller */}
+          <a
+            href={workshopWaUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full py-2.5 px-3.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-bold flex items-center justify-center gap-2 transition"
+          >
+            <MessageSquare className="w-4 h-4 text-emerald-600" />
+            <span>¿Necesitas ayuda? Escribir al Taller Delicias del Valle</span>
+          </a>
+        </div>
+
+        {/* GUÍA RÁPIDA DE CUIDADOS DEL PASTEL */}
+        <div className="bg-amber-50/80 p-5 rounded-3xl border border-amber-200 shadow-xs space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0">
+              <Snowflake className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs font-black uppercase text-amber-950 tracking-wider">
+                Cuidados Rápidos al Recibir tu Pastel
+              </h3>
+              <p className="text-[11px] text-amber-800">
+                Para disfrutarlo fresco y con su decoración perfecta:
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-amber-950">
+            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-frambuesa-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Refrigera al llegar:</strong> guárdalo en nevera (4°C – 6°C) lejos de olores fuertes.
+              </span>
+            </div>
+            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                <strong>Antes de picar:</strong> sácalo 15 a 20 min antes de servir para máxima suavidad.
+              </span>
+            </div>
+            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
+              <Truck className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+              <span>
+                <strong>Si lo trasladas:</strong> colócalo siempre en superficie plana y con aire acondicionado.
+              </span>
+            </div>
+            <div className="bg-white/80 p-2.5 rounded-2xl border border-amber-200/80 flex items-start gap-2">
+              <Flame className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Evita calor directo:</strong> mantenlo alejado del sol o ventanas calientes.
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Resumen del Pedido y Saldo */}
@@ -966,6 +1287,37 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </p>
         </div>
       </div>
+
+      {/* Lightbox para ver fotos en grande */}
+      {lightboxPhoto && (
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl p-4 max-w-md w-full space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-black text-chocolate-900 uppercase tracking-wider">
+                {lightboxPhoto.title}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                className="p-1.5 rounded-full bg-crema hover:bg-amber-100 text-chocolate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxPhoto.url}
+              alt={lightboxPhoto.title}
+              className="w-full max-h-[75vh] object-contain rounded-2xl border border-trigo-200 bg-canvas"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -4,6 +4,8 @@ import 'leaflet/dist/leaflet.css';
 import { Pedido } from '../../types';
 import {
   DELICIAS_WORKSHOP_COORDS,
+  WorkshopLocation,
+  getSavedWorkshopCoords,
   optimizeDeliveryRoute,
   RouteStop,
   OptimizedRouteResult,
@@ -13,11 +15,17 @@ import {
   estimateDrivingMinutes,
   fetchRoadRouteGeometry,
 } from '../../utils/routeOptimizer';
+import {
+  fetchWorkshopLocationFromSupabase,
+  saveWorkshopLocationInSupabase,
+} from '../../services/supabaseService';
+import { LocationGoogleMapsModal } from '../quotes/LocationGoogleMapsModal';
 import { formatCurrency } from '../../utils/formatters';
 import {
   getGoogleMapsUrl,
   getWazeUrl,
   generateClientDeliveryNotificationUrl,
+  generateArrivingSoonWhatsAppUrl,
   buildPublicTrackingUrl,
 } from '../../utils/deliveryHelper';
 import {
@@ -38,6 +46,8 @@ import {
   Check,
   Layers,
   Copy,
+  Bell,
+  Edit3,
 } from 'lucide-react';
 
 interface DeliveryRoutePlannerProps {
@@ -98,6 +108,23 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
   const [isLocating, setIsLocating] = useState(false);
   const [mapLayerType, setMapLayerType] = useState<'roadmap' | 'hybrid'>('roadmap');
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [workshopLocation, setWorkshopLocation] = useState<WorkshopLocation>(() =>
+    getSavedWorkshopCoords()
+  );
+  const [isWorkshopModalOpen, setIsWorkshopModalOpen] = useState(false);
+
+  // Cargar ubicación personalizada del taller desde Supabase al abrir el planificador
+  useEffect(() => {
+    let active = true;
+    fetchWorkshopLocationFromSupabase().then((loc) => {
+      if (active && loc) {
+        setWorkshopLocation(loc);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Lista de pedidos mapeados ordenada (respetando cambios manuales mientras no cambien los IDs)
   const [customSequenceIds, setCustomSequenceIds] = useState<number[]>([]);
@@ -125,8 +152,8 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
         name: 'Mi Ubicación Actual (Motorista)',
       };
     }
-    return DELICIAS_WORKSHOP_COORDS;
-  }, [originMode, currentGps]);
+    return workshopLocation || DELICIAS_WORKSHOP_COORDS;
+  }, [originMode, currentGps, workshopLocation]);
 
   // Re-optimizar solo cuando cambian los pedidos mapeados o el modo de origen
   useEffect(() => {
@@ -439,32 +466,44 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
             </div>
           </div>
 
-          {/* Selector de Origen: Taller vs GPS */}
-          <div className="flex items-center gap-1.5 bg-black/30 p-1 rounded-2xl border border-white/10 self-start sm:self-auto text-xs">
+          {/* Selector de Origen: Taller vs GPS + Botón Ajustar Pin del Taller */}
+          <div className="flex items-center gap-1.5 flex-wrap self-start sm:self-auto text-xs">
+            <div className="flex items-center gap-1.5 bg-black/30 p-1 rounded-2xl border border-white/10">
+              <button
+                type="button"
+                onClick={() => setOriginMode('workshop')}
+                className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 ${
+                  originMode === 'workshop'
+                    ? 'bg-frambuesa-500 text-white shadow-xs'
+                    : 'text-trigo-200 hover:text-white'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>Taller</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleGetGpsLocation}
+                disabled={isLocating}
+                className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 ${
+                  originMode === 'current_gps'
+                    ? 'bg-sky-500 text-white shadow-xs'
+                    : 'text-trigo-200 hover:text-white'
+                }`}
+              >
+                <Crosshair className={`w-3.5 h-3.5 ${isLocating ? 'animate-spin' : ''}`} />
+                <span>{isLocating ? 'Ubicando...' : 'Mi GPS'}</span>
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setOriginMode('workshop')}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 ${
-                originMode === 'workshop'
-                  ? 'bg-frambuesa-500 text-white shadow-xs'
-                  : 'text-trigo-200 hover:text-white'
-              }`}
+              onClick={() => setIsWorkshopModalOpen(true)}
+              className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-trigo-100 border border-white/15 font-bold flex items-center gap-1 transition cursor-pointer"
+              title="Ajustar la ubicación exacta del Taller en el mapa"
             >
-              <Store className="w-3.5 h-3.5" />
-              <span>Taller</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleGetGpsLocation}
-              disabled={isLocating}
-              className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 ${
-                originMode === 'current_gps'
-                  ? 'bg-sky-500 text-white shadow-xs'
-                  : 'text-trigo-200 hover:text-white'
-              }`}
-            >
-              <Crosshair className={`w-3.5 h-3.5 ${isLocating ? 'animate-spin' : ''}`} />
-              <span>{isLocating ? 'Ubicando...' : 'Mi GPS'}</span>
+              <Edit3 className="w-3.5 h-3.5 text-amber-300" />
+              <span>Ajustar Taller</span>
             </button>
           </div>
         </div>
@@ -711,6 +750,21 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
                       <MessageSquare className="w-4 h-4" />
                     </a>
 
+                    {/* Aviso rápido Llegando en 5 min */}
+                    <a
+                      href={generateArrivingSoonWhatsAppUrl(
+                        p,
+                        Math.min(10, Math.max(3, stop.estimatedMinutesFromPrevious))
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] flex items-center gap-1 transition"
+                      title="Avisar por WhatsApp que estás llegando en pocos minutos"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>5 min</span>
+                    </a>
+
                     {/* Copiar enlace de rastreo */}
                     <button
                       type="button"
@@ -820,6 +874,40 @@ export const DeliveryRoutePlanner: React.FC<DeliveryRoutePlannerProps> = ({
             ))}
           </div>
         </div>
+      )}
+
+      {/* Modal para fijar la ubicación exacta del Taller */}
+      {isWorkshopModalOpen && (
+        <LocationGoogleMapsModal
+          isOpen={isWorkshopModalOpen}
+          onClose={() => setIsWorkshopModalOpen(false)}
+          direccion={workshopLocation.address}
+          mapsUrl={workshopLocation.googleMapsUrl}
+          clienteNombre="Taller Central - Delicias del Valle"
+          zonaNombre="Punto de partida para rutas y mapa del cliente"
+          onSave={async (data) => {
+            const parsedCoords = extractCoordsFromPedido({
+              maps_url: data.mapsUrl,
+              direccion_entrega: data.direccion,
+            } as Pedido);
+            const nextLoc: WorkshopLocation = {
+              lat: parsedCoords?.lat ?? workshopLocation.lat,
+              lng: parsedCoords?.lng ?? workshopLocation.lng,
+              name: 'Taller Central - Delicias del Valle',
+              address: data.direccion || workshopLocation.address,
+              googleMapsUrl:
+                data.mapsUrl ||
+                `https://www.google.com/maps?q=${(parsedCoords?.lat ?? workshopLocation.lat).toFixed(
+                  6
+                )},${(parsedCoords?.lng ?? workshopLocation.lng).toFixed(6)}`,
+              updatedAt: new Date().toISOString(),
+            };
+            setWorkshopLocation(nextLoc);
+            setOriginMode('workshop');
+            await saveWorkshopLocationInSupabase(nextLoc);
+            setIsWorkshopModalOpen(false);
+          }}
+        />
       )}
     </div>
   );

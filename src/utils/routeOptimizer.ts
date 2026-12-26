@@ -1,13 +1,61 @@
 import { Pedido } from '../types';
 
-// Ubicación por defecto del Taller Central de Delicias del Valle (Santo Domingo, República Dominicana)
-export const DELICIAS_WORKSHOP_COORDS = {
+export interface WorkshopLocation {
+  lat: number;
+  lng: number;
+  name: string;
+  address: string;
+  googleMapsUrl: string;
+  updatedAt?: string;
+}
+
+export const WORKSHOP_LOCATION_STORAGE_KEY = 'delicias_workshop_location';
+
+// Ubicación por defecto del Taller Central de Delicias del Valle (editable desde la app)
+export const DELICIAS_WORKSHOP_COORDS: WorkshopLocation = {
   lat: 18.4861,
   lng: -69.9312,
   name: 'Taller Central - Delicias del Valle',
   address: 'Santo Domingo, Distrito Nacional, República Dominicana',
   googleMapsUrl: 'https://maps.google.com/?q=18.4861,-69.9312',
 };
+
+/**
+ * Lee las coordenadas del taller guardadas localmente (actualizadas desde Supabase o por el admin)
+ */
+export function getSavedWorkshopCoords(): WorkshopLocation {
+  if (typeof window === 'undefined') return DELICIAS_WORKSHOP_COORDS;
+  try {
+    const raw = localStorage.getItem(WORKSHOP_LOCATION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const lat = Number(parsed?.lat);
+      const lng = Number(parsed?.lng);
+      if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        return {
+          lat,
+          lng,
+          name: parsed.name || DELICIAS_WORKSHOP_COORDS.name,
+          address: parsed.address || DELICIAS_WORKSHOP_COORDS.address,
+          googleMapsUrl:
+            parsed.googleMapsUrl || `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`,
+          updatedAt: parsed.updatedAt,
+        };
+      }
+    }
+  } catch {}
+  return DELICIAS_WORKSHOP_COORDS;
+}
+
+/**
+ * Guarda en caché local las coordenadas personalizadas del taller
+ */
+export function cacheWorkshopCoords(loc: WorkshopLocation): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(WORKSHOP_LOCATION_STORAGE_KEY, JSON.stringify(loc));
+  } catch {}
+}
 
 export interface RouteStop {
   pedido: Pedido;

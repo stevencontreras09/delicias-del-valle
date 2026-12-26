@@ -3,6 +3,73 @@ import { buildWhatsAppUrl } from './whatsappHelper';
 import { extractCoordsFromPedido } from './routeOptimizer';
 
 const PRODUCTION_APP_ORIGIN = 'https://delicias-del-valle.vercel.app';
+export const DELICIAS_WORKSHOP_WHATSAPP_PHONE = '18495229264';
+
+/**
+ * Genera un código PIN seguro y determinista de 4 dígitos (1000-9999) para un pedido.
+ * Permite que tanto el cliente como el repartidor validen la entrega con el mismo código
+ * incluso antes de escribir registros adicionales en la base de datos.
+ */
+export const generateOrderDeliveryPin = (pedidoId: number, numeroFactura?: string): string => {
+  const seed = `${pedidoId}|${(numeroFactura || '').trim().toUpperCase()}|DV_PIN_2026`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const code = 1000 + (Math.abs(hash) % 9000);
+  return String(code);
+};
+
+/**
+ * Genera el enlace de WhatsApp de 1 toque para avisar al cliente que el repartidor está llegando (~5 min)
+ */
+export const generateArrivingSoonWhatsAppUrl = (pedido: Pedido, etaMinutes = 5): string => {
+  const clienteNombre = pedido.cliente_nombre || 'Estimado/a cliente';
+  const factura = pedido.numero_factura || `Orden #${pedido.id}`;
+  const trackingUrl = buildPublicTrackingUrl(pedido);
+
+  const saldoPendienteNum = Number(pedido.saldo_pendiente ?? 0);
+  const fleteNum = Number(pedido.costo_delivery ?? pedido.costo_envio ?? 0);
+  const totalCobrarNum = saldoPendienteNum + (pedido.cobro_delivery_al_recibir ? fleteNum : 0);
+
+  const lines = [
+    `✨ *¡HOLA ${clienteNombre.toUpperCase()}!*`,
+    `Tu repartidor de *Delicias del Valle* está a aproximadamente *${Math.max(1, etaMinutes)} minutos* de tu dirección con tu pedido (*${factura}*).`,
+    ``,
+    totalCobrarNum > 0
+      ? `• *Monto pendiente al recibir:* RD$ ${totalCobrarNum.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`
+      : `✅ *Tu pedido está pagado al 100%.*`,
+    `• Ten a mano tu *PIN de entrega* visible en el enlace de seguimiento:`,
+    `${trackingUrl}`,
+    ``,
+    `¡Nos vemos en unos minutos! ✨`,
+  ];
+
+  return buildWhatsAppUrl(pedido.cliente_telefono || '', lines.join('\n'));
+};
+
+/**
+ * Enlace de WhatsApp para que el cliente escriba directamente a su repartidor desde el rastreo público
+ */
+export const generateClientToDriverWhatsAppUrl = (
+  repartidorTelefono: string,
+  pedido: Pick<Pedido, 'numero_factura' | 'cliente_nombre'>
+): string => {
+  const msg = `Hola, soy *${pedido.cliente_nombre || 'cliente'}* de Delicias del Valle. Te escribo sobre mi entrega *${pedido.numero_factura}* que estoy siguiendo en el mapa.`;
+  return buildWhatsAppUrl(repartidorTelefono, msg);
+};
+
+/**
+ * Enlace de WhatsApp para que el cliente escriba al taller de Delicias del Valle desde el rastreo público
+ */
+export const generateClientToWorkshopWhatsAppUrl = (
+  pedido: Pick<Pedido, 'numero_factura' | 'cliente_nombre'>,
+  workshopPhone = DELICIAS_WORKSHOP_WHATSAPP_PHONE
+): string => {
+  const msg = `Hola Delicias del Valle ✨ Soy *${pedido.cliente_nombre || 'cliente'}* y tengo una consulta sobre el seguimiento de mi pedido *${pedido.numero_factura}*.`;
+  return buildWhatsAppUrl(workshopPhone, msg);
+};
 
 /**
  * Genera el enlace público de seguimiento en vivo para un pedido.

@@ -26,12 +26,19 @@ import {
   Copy,
   ChevronRight,
   Radio,
+  Camera,
+  Bell,
+  KeyRound,
+  Loader2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatDisplayTamano } from '../../utils/formatters';
 import {
   getGoogleMapsUrl,
   getWazeUrl,
   generateClientDeliveryNotificationUrl,
+  generateArrivingSoonWhatsAppUrl,
+  generateOrderDeliveryPin,
   buildPublicTrackingUrl,
   calcularTarifaDeliveryEscalonada,
 } from '../../utils/deliveryHelper';
@@ -39,7 +46,14 @@ import { CakeCareCard } from './CakeCareCard';
 import { LocationGoogleMapsModal } from '../quotes/LocationGoogleMapsModal';
 import { DeliveryRoutePlanner } from './DeliveryRoutePlanner';
 import { getSupabaseClient } from '../../utils/supabaseClient';
-import { saveDriverLiveLocationInSupabase, DriverLiveLocation } from '../../services/supabaseService';
+import {
+  saveDriverLiveLocationInSupabase,
+  DriverLiveLocation,
+  OrderDeliveryTrackingMeta,
+  fetchAllDeliveryMetaFromSupabase,
+  saveOrderDeliveryMetaInSupabase,
+  uploadDeliveryPhotoToSupabase,
+} from '../../services/supabaseService';
 import { isPedidoSemanaActual } from '../../utils/orderHelper';
 import confetti from 'canvas-confetti';
 
@@ -65,6 +79,75 @@ export const DeliveryMode: React.FC = () => {
   const [careModalPedido, setCareModalPedido] = useState<Pedido | null>(null);
   const [cobroModalPedido, setCobroModalPedido] = useState<Pedido | null>(null);
   const [mapModalPedido, setMapModalPedido] = useState<Pedido | null>(null);
+
+  // Metadata de verificación (fotos de pastel en salida/entrega y PIN de entrega segura)
+  const [deliveryMetaMap, setDeliveryMetaMap] = useState<Record<string, OrderDeliveryTrackingMeta>>({});
+  const [uploadingPhotoKey, setUploadingPhotoKey] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState<string>('');
+  const [previewPhotoModal, setPreviewPhotoModal] = useState<{ url: string; title: string } | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingPhotoTargetRef = useRef<{ pedidoId: number; tipo: 'salida' | 'entrega' } | null>(null);
+
+  // Cargar fotos y verificaciones PIN desde Supabase
+  useEffect(() => {
+    let active = true;
+    fetchAllDeliveryMetaFromSupabase().then((meta) => {
+      if (active) setDeliveryMetaMap(meta);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const triggerDeliveryPhotoCapture = (pedidoId: number, tipo: 'salida' | 'entrega') => {
+    pendingPhotoTargetRef.current = { pedidoId, tipo };
+    if (photoInputRef.current) {
+      photoInputRef.current.value = '';
+      photoInputRef.current.click();
+    }
+  };
+
+  const handleDeliveryPhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const target = pendingPhotoTargetRef.current;
+    if (!file || !target) return;
+
+    const key = `${target.pedidoId}-${target.tipo}`;
+    setUploadingPhotoKey(key);
+
+    try {
+      const uploaded = await uploadDeliveryPhotoToSupabase(file, target.pedidoId, target.tipo);
+      if (!uploaded.success || !uploaded.url) {
+        showToast('error', 'Error al subir foto', uploaded.error || 'No se pudo procesar la foto.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const patch: Partial<OrderDeliveryTrackingMeta> =
+        target.tipo === 'salida'
+          ? { fotoSalidaUrl: uploaded.url, fotoSalidaAt: nowIso }
+          : { fotoEntregaUrl: uploaded.url, fotoEntregaAt: nowIso };
+
+      const saved = await saveOrderDeliveryMetaInSupabase(target.pedidoId, patch);
+      if (saved) {
+        setDeliveryMetaMap((prev) => ({
+          ...prev,
+          [String(target.pedidoId)]: saved,
+        }));
+      }
+
+      showToast(
+        'success',
+        target.tipo === 'salida' ? '📸 Foto de Salida Guardada' : '📸 Prueba de Entrega Guardada',
+        target.tipo === 'salida'
+          ? 'El cliente ya puede ver la foto de su pastel listo en su enlace de rastreo.'
+          : 'La fotografía de entrega fue adjuntada al pedido.'
+      );
+    } finally {
+      setUploadingPhotoKey(null);
+      pendingPhotoTargetRef.current = null;
+    }
+  };
 
   // Registro local de pedidos que el chofer marcó como "En camino"
   const [enRutaIds, setEnRutaIds] = useState<number[]>(() => {
@@ -348,30 +431,51 @@ export const DeliveryMode: React.FC = () => {
     showToast('info', '¡Ruta Iniciada!', `Vas en camino a entregar el pedido #${pedido.numero_factura}.`);
   };
 
-  // Manejador para completar la entrega
+  // Manejador para completar la entrega (abre modal de confirmación con PIN seguro, foto y cobro)
   const handleConfirmarEntrega = (pedido: Pedido) => {
-    const flete = Number(pedido.costo_delivery ?? pedido.costo_envio ?? 0);
-    const saldo = Number(pedido.saldo_pendiente ?? 0);
-    const totalCobro = saldo + (pedido.cobro_delivery_al_recibir ? flete : 0);
-
-    if (totalCobro > 0) {
-      setCobroModalPedido(pedido);
-    } else {
-      finalizarEntrega(pedido.id);
-    }
+    setPinInput('');
+    setCobroModalPedido(pedido);
   };
 
-  const finalizarEntrega = (pedidoId: number) => {
+  const persistPinVerificationIfMatched = async (pedido: Pedido) => {
+    const expectedPin = generateOrderDeliveryPin(pedido.id, pedido.numero_factura);
+    const cleaned = pinInput.replace(/\D/g, '').trim();
+    if (cleaned === expectedPin) {
+      const saved = await saveOrderDeliveryMetaInSupabase(pedido.id, {
+        pinEntrega: expectedPin,
+        pinVerificado: true,
+        pinVerificadoAt: new Date().toISOString(),
+        pinVerificadoPor: currentUser?.nombre_completo || currentUser?.username || 'Repartidor',
+      });
+      if (saved) {
+        setDeliveryMetaMap((prev) => ({ ...prev, [String(pedido.id)]: saved }));
+      }
+      return true;
+    }
+    return false;
+  };
+
+  const finalizarEntrega = async (pedidoId: number) => {
+    const target = deliveryPedidos.find((p) => p.id === pedidoId) || cobroModalPedido;
+    const pinVerified = target ? await persistPinVerificationIfMatched(target) : false;
+
     pedidos.cambiarEstadoPedido(pedidoId, 'entregado');
     setEnRutaIds((prev) => prev.filter((id) => id !== pedidoId));
     setCobroModalPedido(null);
-    showToast('success', '¡Entrega Completada!', 'El pedido fue marcado como entregado exitosamente.');
+    setPinInput('');
+    showToast(
+      'success',
+      pinVerified ? '¡Entrega Verificada con PIN!' : '¡Entrega Completada!',
+      pinVerified
+        ? 'El código PIN del cliente fue validado y la entrega quedó confirmada.'
+        : 'El pedido fue marcado como entregado exitosamente.'
+    );
     try {
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
     } catch {}
   };
 
-  const finalizarEntregaConCobro = (pedido: Pedido) => {
+  const finalizarEntregaConCobro = async (pedido: Pedido) => {
     const flete = Number(pedido.costo_delivery ?? pedido.costo_envio ?? 0);
     const saldo = Number(pedido.saldo_pendiente ?? 0);
     const totalCobro = saldo + (pedido.cobro_delivery_al_recibir ? flete : 0);
@@ -387,8 +491,10 @@ export const DeliveryMode: React.FC = () => {
       );
     }
 
-    finalizarEntrega(pedido.id);
-    showToast('success', '¡Cobro y Entrega Registrados!', `Se registró el cobro de ${formatCurrency(totalCobro)} en efectivo.`);
+    await finalizarEntrega(pedido.id);
+    if (totalCobro > 0) {
+      showToast('success', '¡Cobro y Entrega Registrados!', `Se registró el cobro de ${formatCurrency(totalCobro)} en efectivo.`);
+    }
   };
 
   const handleReabrir = (pedidoId: number) => {
@@ -735,6 +841,10 @@ export const DeliveryMode: React.FC = () => {
 
             const wazeUrl = getWazeUrl(p.direccion_entrega || '', p.maps_url);
             const clientNotifyWaUrl = generateClientDeliveryNotificationUrl(p);
+            const arrivingSoonWaUrl = generateArrivingSoonWhatsAppUrl(p, 5);
+            const orderMeta = deliveryMetaMap[String(p.id)];
+            const isUploadingSalida = uploadingPhotoKey === `${p.id}-salida`;
+            const isUploadingEntrega = uploadingPhotoKey === `${p.id}-entrega`;
 
             return (
               <div
@@ -818,18 +928,35 @@ export const DeliveryMode: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Fila de Compartir Enlace de Rastreo GPS en Vivo */}
-                  <div className="flex items-center gap-2 pt-0.5">
+                  {/* Fila de Compartir Enlace de Rastreo GPS en Vivo + Aviso 5 min */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <a
                       href={clientNotifyWaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition-all text-center shadow-2xs"
+                      className="flex-1 min-w-[170px] flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition-all text-center shadow-2xs"
                       title="Enviar mensaje de WhatsApp al cliente con su enlace de rastreo en vivo"
                     >
                       <Share2 className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>📲 Enviar Rastreo en Vivo al Cliente</span>
+                      <span>📲 Enviar Rastreo al Cliente</span>
                     </a>
+                    {!isEntregado && (
+                      <a
+                        href={arrivingSoonWaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          void saveOrderDeliveryMetaInSupabase(p.id, {
+                            ultimaAlertaCercaniaAt: new Date().toISOString(),
+                          });
+                        }}
+                        className="py-2 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition flex items-center gap-1.5 shadow-2xs"
+                        title="Avisar por WhatsApp al cliente que estás a ~5 minutos"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Llegando (5 min)</span>
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -843,6 +970,103 @@ export const DeliveryMode: React.FC = () => {
                       <Copy className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">Copiar Link</span>
                     </button>
+                  </div>
+
+                  {/* Fotos de Confianza (Pastel Antes de Salir + Prueba de Entrega) y Estado PIN */}
+                  <div className="bg-crema/50 p-3 rounded-2xl border border-trigo-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] uppercase font-black text-chocolate-700 tracking-wider flex items-center gap-1">
+                        <Camera className="w-3.5 h-3.5 text-frambuesa-600" />
+                        <span>Verificación Visual para el Cliente</span>
+                      </span>
+                      {orderMeta?.pinVerificado && (
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                          <KeyRound className="w-3 h-3" />
+                          PIN Verificado
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => triggerDeliveryPhotoCapture(p.id, 'salida')}
+                        disabled={isUploadingSalida}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                          orderMeta?.fotoSalidaUrl
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-white border-trigo-300 text-chocolate-800 hover:bg-crema'
+                        }`}
+                      >
+                        {isUploadingSalida ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="w-3.5 h-3.5" />
+                        )}
+                        <span>{orderMeta?.fotoSalidaUrl ? '✓ Foto Salida' : 'Foto Salida'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => triggerDeliveryPhotoCapture(p.id, 'entrega')}
+                        disabled={isUploadingEntrega}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                          orderMeta?.fotoEntregaUrl
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                            : 'bg-white border-trigo-300 text-chocolate-800 hover:bg-crema'
+                        }`}
+                      >
+                        {isUploadingEntrega ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5" />
+                        )}
+                        <span>{orderMeta?.fotoEntregaUrl ? '✓ Foto Entrega' : 'Foto Entrega'}</span>
+                      </button>
+                    </div>
+
+                    {(orderMeta?.fotoSalidaUrl || orderMeta?.fotoEntregaUrl) && (
+                      <div className="flex items-center gap-2 pt-1">
+                        {orderMeta.fotoSalidaUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPhotoModal({
+                                url: orderMeta.fotoSalidaUrl!,
+                                title: `Foto de Salida — #${p.numero_factura}`,
+                              })
+                            }
+                            className="flex items-center gap-1.5 p-1 pr-2.5 rounded-xl bg-white border border-trigo-200 hover:border-frambuesa-400 transition cursor-pointer"
+                          >
+                            <img
+                              src={orderMeta.fotoSalidaUrl}
+                              alt="Foto salida"
+                              className="w-8 h-8 rounded-lg object-cover"
+                            />
+                            <span className="text-[10px] font-bold text-chocolate-800">Ver Salida</span>
+                          </button>
+                        )}
+                        {orderMeta.fotoEntregaUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPhotoModal({
+                                url: orderMeta.fotoEntregaUrl!,
+                                title: `Prueba de Entrega — #${p.numero_factura}`,
+                              })
+                            }
+                            className="flex items-center gap-1.5 p-1 pr-2.5 rounded-xl bg-white border border-emerald-200 hover:border-emerald-400 transition cursor-pointer"
+                          >
+                            <img
+                              src={orderMeta.fotoEntregaUrl}
+                              alt="Foto entrega"
+                              className="w-8 h-8 rounded-lg object-cover"
+                            />
+                            <span className="text-[10px] font-bold text-emerald-800">Ver Entrega</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Cuadro de Dirección & Referencia (Alta Visibilidad Nocturna y Diurna) */}
@@ -1043,65 +1267,200 @@ export const DeliveryMode: React.FC = () => {
       </>
       )}
 
-      {/* MODAL: Confirmación de Cobro en Efectivo */}
-      {cobroModalPedido && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-sm w-full shadow-2xl border-2 border-amber-300 space-y-4 animate-scale-in">
-            <div className="text-center">
-              <div className="w-14 h-14 bg-amber-100 text-amber-800 rounded-full flex items-center justify-center mx-auto mb-2 shadow-inner">
-                <DollarSign className="w-8 h-8" />
+      {/* Input oculto para capturar o seleccionar fotos de salida / entrega */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleDeliveryPhotoSelected}
+        className="hidden"
+      />
+
+      {/* MODAL: Confirmación de Entrega (PIN Seguro, Foto de Entrega y Cobro) */}
+      {cobroModalPedido && (() => {
+        const modalFlete = Number(cobroModalPedido.costo_delivery ?? cobroModalPedido.costo_envio ?? 0);
+        const modalSaldo = Number(cobroModalPedido.saldo_pendiente ?? 0);
+        const modalTotalCobro = modalSaldo + (cobroModalPedido.cobro_delivery_al_recibir ? modalFlete : 0);
+        const expectedPin = generateOrderDeliveryPin(cobroModalPedido.id, cobroModalPedido.numero_factura);
+        const cleanedPin = pinInput.replace(/\D/g, '');
+        const isPinMatch = cleanedPin.length === 4 && cleanedPin === expectedPin;
+        const isPinWrong = cleanedPin.length === 4 && cleanedPin !== expectedPin;
+        const modalMeta = deliveryMetaMap[String(cobroModalPedido.id)];
+        const isUploadingModalPhoto = uploadingPhotoKey === `${cobroModalPedido.id}-entrega`;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
+            <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-sm w-full shadow-2xl border-2 border-amber-300 space-y-4 animate-scale-in max-h-[92vh] overflow-y-auto">
+              <div className="text-center">
+                <div className="w-14 h-14 bg-emerald-100 text-emerald-800 rounded-full flex items-center justify-center mx-auto mb-2 shadow-inner">
+                  {modalTotalCobro > 0 ? <DollarSign className="w-8 h-8 text-amber-700" /> : <CheckCircle2 className="w-8 h-8" />}
+                </div>
+                <h3 className="text-lg font-black text-chocolate-900 font-serif">
+                  {modalTotalCobro > 0 ? 'Confirmar Cobro y Entrega' : 'Confirmar Entrega Segura'}
+                </h3>
+                <p className="text-xs text-chocolate-600 mt-0.5">
+                  Pedido #{cobroModalPedido.numero_factura} • {cobroModalPedido.cliente_nombre}
+                </p>
               </div>
-              <h3 className="text-lg font-black text-chocolate-900 font-serif">
-                Confirmar Cobro en Destino
-              </h3>
-              <p className="text-xs text-chocolate-600 mt-0.5">
-                Pedido #{cobroModalPedido.numero_factura} • {cobroModalPedido.cliente_nombre}
-              </p>
-            </div>
 
-            <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200 text-center">
-              <span className="text-xs uppercase font-bold text-amber-800 block">
-                Total a recibir del cliente
-              </span>
-              <span className="text-2xl font-black text-frambuesa-700 block mt-1">
-                {formatCurrency(
-                  Number(cobroModalPedido.saldo_pendiente ?? 0) +
-                    (cobroModalPedido.cobro_delivery_al_recibir
-                      ? Number(cobroModalPedido.costo_delivery ?? cobroModalPedido.costo_envio ?? 0)
-                      : 0)
+              {modalTotalCobro > 0 ? (
+                <div className="bg-amber-50 p-3.5 rounded-2xl border border-amber-200 text-center">
+                  <span className="text-[11px] uppercase font-bold text-amber-800 block">
+                    Total a recibir del cliente
+                  </span>
+                  <span className="text-2xl font-black text-frambuesa-700 block mt-0.5">
+                    {formatCurrency(modalTotalCobro)}
+                  </span>
+                </div>
+              ) : (
+                <div className="bg-emerald-50 p-3 rounded-2xl border border-emerald-200 text-center text-xs font-bold text-emerald-800">
+                  ✅ Pedido pagado al 100% — Sin cobro pendiente
+                </div>
+              )}
+
+              {/* Verificación de PIN de 4 dígitos */}
+              <div className="bg-canvas p-3.5 rounded-2xl border border-trigo-200 space-y-2">
+                <label className="text-[11px] font-black text-chocolate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-frambuesa-600" />
+                  <span>PIN de Entrega del Cliente (Opcional)</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="Ingresa los 4 dígitos..."
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-center font-mono text-lg font-black tracking-[0.4em] bg-white focus:outline-none focus:ring-2 ${
+                    isPinMatch
+                      ? 'border-emerald-500 text-emerald-700 focus:ring-emerald-400'
+                      : isPinWrong
+                      ? 'border-red-400 text-red-600 focus:ring-red-300'
+                      : 'border-trigo-300 text-chocolate-900 focus:ring-frambuesa-400'
+                  }`}
+                />
+                {isPinMatch && (
+                  <p className="text-[11px] font-bold text-emerald-700 text-center">
+                    ✅ PIN correcto — Entrega verificada con el cliente
+                  </p>
                 )}
-              </span>
-              <p className="text-[11px] text-amber-700 mt-1">
-                ¿El cliente te entregó el dinero en efectivo?
-              </p>
+                {isPinWrong && (
+                  <p className="text-[11px] font-bold text-red-600 text-center">
+                    ⚠️ El código no coincide. Pídele al cliente revisar su enlace de seguimiento.
+                  </p>
+                )}
+              </div>
+
+              {/* Foto de Entrega */}
+              <div className="flex items-center justify-between gap-2 bg-crema/60 p-3 rounded-2xl border border-trigo-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  {modalMeta?.fotoEntregaUrl ? (
+                    <img
+                      src={modalMeta.fotoEntregaUrl}
+                      alt="Prueba de entrega"
+                      className="w-10 h-10 rounded-xl object-cover border border-emerald-300 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-xl bg-white border border-trigo-200 flex items-center justify-center text-chocolate-400 shrink-0">
+                      <Camera className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-chocolate-900 block">
+                      Foto de Entrega
+                    </span>
+                    <span className="text-[10px] text-chocolate-600 block truncate">
+                      {modalMeta?.fotoEntregaUrl ? 'Foto adjuntada ✓' : 'Opcional para respaldo visual'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => triggerDeliveryPhotoCapture(cobroModalPedido.id, 'entrega')}
+                  disabled={isUploadingModalPhoto}
+                  className="px-3 py-1.5 rounded-xl bg-chocolate-700 hover:bg-chocolate-800 text-white text-xs font-bold shrink-0 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                >
+                  {isUploadingModalPhoto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                  <span>{modalMeta?.fotoEntregaUrl ? 'Cambiar' : 'Tomar'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {modalTotalCobro > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => finalizarEntregaConCobro(cobroModalPedido)}
+                      className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>Sí, Cobro Recibido y Entregado</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => finalizarEntrega(cobroModalPedido.id)}
+                      className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center"
+                    >
+                      Entregado sin Cobro (Ya pagado o transferido)
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => finalizarEntrega(cobroModalPedido.id)}
+                    className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Confirmar Pedido Entregado</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setCobroModalPedido(null)}
+                  className="w-full py-2 text-center text-xs text-chocolate-500 hover:text-chocolate-800 font-bold"
+                >
+                  Cancelar
+                </button>
+              </div>
             </div>
+          </div>
+        );
+      })()}
 
-            <div className="space-y-2">
+      {/* MODAL: Lightbox de Fotografía */}
+      {previewPhotoModal && (
+        <div
+          onClick={() => setPreviewPhotoModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl p-4 max-w-md w-full space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-black text-chocolate-900 uppercase tracking-wider">
+                {previewPhotoModal.title}
+              </h4>
               <button
                 type="button"
-                onClick={() => finalizarEntregaConCobro(cobroModalPedido)}
-                className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all"
+                onClick={() => setPreviewPhotoModal(null)}
+                className="p-1.5 rounded-full bg-crema hover:bg-amber-100 text-chocolate-700"
               >
-                <Check className="w-4 h-4" />
-                <span>Sí, Cobro Recibido y Entregado</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => finalizarEntrega(cobroModalPedido.id)}
-                className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center"
-              >
-                Entregado sin Cobro (Ya pagado o transferido)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCobroModalPedido(null)}
-                className="w-full py-2 text-center text-xs text-chocolate-500 hover:text-chocolate-800 font-bold"
-              >
-                Cancelar
+                <X className="w-4 h-4" />
               </button>
             </div>
+            <img
+              src={previewPhotoModal.url}
+              alt={previewPhotoModal.title}
+              className="w-full max-h-[70vh] object-contain rounded-2xl border border-trigo-200 bg-canvas"
+            />
           </div>
         </div>
       )}
