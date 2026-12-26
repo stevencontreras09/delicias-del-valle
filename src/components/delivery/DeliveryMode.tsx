@@ -465,10 +465,25 @@ export const DeliveryMode: React.FC = () => {
     ejecutarInicioRuta(pedido);
   };
 
-  // Manejador para completar la entrega (abre modal de confirmación con PIN seguro, foto y cobro)
+  // Mientras el modal de confirmación está abierto, refrescar cada 5s por si el cliente desactiva/activa el PIN
+  useEffect(() => {
+    if (!cobroModalPedido) return;
+    const timer = window.setInterval(() => {
+      void fetchAllDeliveryMetaFromSupabase().then((meta) => {
+        if (meta) setDeliveryMetaMap(meta);
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [cobroModalPedido]);
+
+  // Manejador para completar la entrega (abre modal de confirmación y sincroniza preferencia de PIN del cliente)
   const handleConfirmarEntrega = (pedido: Pedido) => {
     setPinInput('');
     setCobroModalPedido(pedido);
+    // Refrescar metadata desde Supabase por si el cliente activó o desactivó su PIN hace segundos
+    void fetchAllDeliveryMetaFromSupabase().then((meta) => {
+      if (meta) setDeliveryMetaMap(meta);
+    });
   };
 
   const persistPinVerificationIfMatched = async (pedido: Pedido) => {
@@ -489,7 +504,16 @@ export const DeliveryMode: React.FC = () => {
     return false;
   };
 
+  const isPinValidForPedido = (pedido: Pedido): boolean => {
+    const meta = deliveryMetaMap[String(pedido.id)];
+    if (meta?.pinVerificado || meta?.pinDesactivadoPorCliente) return true;
+    const expectedPin = generateOrderDeliveryPin(pedido.id, pedido.numero_factura);
+    const cleaned = pinInput.replace(/\D/g, '').trim();
+    return cleaned.length === 4 && cleaned === expectedPin;
+  };
+
   const finalizarEntrega = async (pedidoId: number) => {
+    const target = deliveryPedidos.find((p) => p.id === pedidoId) || cobroModalPedido;
     const hasSalidaPhoto = Boolean(deliveryMetaMap[String(pedidoId)]?.fotoSalidaUrl);
     if (!hasSalidaPhoto) {
       showToast(
@@ -510,8 +534,16 @@ export const DeliveryMode: React.FC = () => {
       return;
     }
 
-    const target = deliveryPedidos.find((p) => p.id === pedidoId) || cobroModalPedido;
-    const pinVerified = target ? await persistPinVerificationIfMatched(target) : false;
+    if (!target || !isPinValidForPedido(target)) {
+      showToast(
+        'error',
+        '🔑 PIN del Cliente Obligatorio',
+        'Ingresa el código PIN correcto de 4 dígitos del cliente para poder confirmar la entrega.'
+      );
+      return;
+    }
+
+    await persistPinVerificationIfMatched(target);
 
     pedidos.cambiarEstadoPedido(pedidoId, 'entregado');
     setEnRutaIds((prev) => prev.filter((id) => id !== pedidoId));
@@ -519,10 +551,8 @@ export const DeliveryMode: React.FC = () => {
     setPinInput('');
     showToast(
       'success',
-      pinVerified ? '¡Entrega Verificada con Fotos y PIN!' : '¡Entrega Confirmada con Fotos!',
-      pinVerified
-        ? 'Las fotos de salida/entrega y el PIN del cliente fueron validados correctamente.'
-        : 'El pedido quedó marcado como entregado con fotos de salida y entrega.'
+      '¡Entrega Verificada con Fotos y PIN!',
+      'Las fotos de salida/entrega y el PIN del cliente fueron validados correctamente.'
     );
     try {
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.7 } });
@@ -532,13 +562,17 @@ export const DeliveryMode: React.FC = () => {
   const finalizarEntregaConCobro = async (pedido: Pedido) => {
     const hasSalidaPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoSalidaUrl);
     const hasDeliveryPhoto = Boolean(deliveryMetaMap[String(pedido.id)]?.fotoEntregaUrl);
-    if (!hasSalidaPhoto || !hasDeliveryPhoto) {
+    const hasValidPin = isPinValidForPedido(pedido);
+
+    if (!hasSalidaPhoto || !hasDeliveryPhoto || !hasValidPin) {
       showToast(
         'error',
-        '📸 Fotos Obligatorias Pendientes',
+        '🔒 Verificación Incompleta',
         !hasSalidaPhoto
-          ? 'Falta la foto inicial de salida del producto antes de registrar el cobro.'
-          : 'Debes tomar una foto de confirmación de entrega antes de registrar el cobro.'
+          ? 'Falta la foto inicial de salida del producto.'
+          : !hasDeliveryPhoto
+          ? 'Falta la foto de confirmación de entrega.'
+          : 'Debes ingresar el PIN correcto de 4 dígitos del cliente antes de registrar el cobro.'
       );
       return;
     }
@@ -1522,9 +1556,17 @@ export const DeliveryMode: React.FC = () => {
         const isPinMatch = cleanedPin.length === 4 && cleanedPin === expectedPin;
         const isPinWrong = cleanedPin.length === 4 && cleanedPin !== expectedPin;
         const modalMeta = deliveryMetaMap[String(cobroModalPedido.id)];
+        const isPinDisabledByClient = Boolean(modalMeta?.pinDesactivadoPorCliente);
+        const isPinAlreadyVerified = Boolean(modalMeta?.pinVerificado);
+        const isPinValid = isPinMatch || isPinAlreadyVerified || isPinDisabledByClient;
         const hasSalidaPhoto = Boolean(modalMeta?.fotoSalidaUrl);
         const hasDeliveryPhoto = Boolean(modalMeta?.fotoEntregaUrl);
-        const hasAllRequiredPhotos = hasSalidaPhoto && hasDeliveryPhoto;
+        const canConfirmDelivery = hasSalidaPhoto && hasDeliveryPhoto && isPinValid;
+        const missingRequirements = [
+          !hasSalidaPhoto ? 'Foto de Salida' : null,
+          !hasDeliveryPhoto ? 'Foto de Entrega' : null,
+          !isPinValid ? 'PIN del Cliente' : null,
+        ].filter(Boolean) as string[];
         const isUploadingModalSalida = uploadingPhotoKey === `${cobroModalPedido.id}-salida`;
         const isUploadingModalPhoto = uploadingPhotoKey === `${cobroModalPedido.id}-entrega`;
 
@@ -1558,36 +1600,73 @@ export const DeliveryMode: React.FC = () => {
                 </div>
               )}
 
-              {/* Verificación de PIN de 4 dígitos */}
-              <div className="bg-canvas p-3.5 rounded-2xl border border-trigo-200 space-y-2">
-                <label className="text-[11px] font-black text-chocolate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-frambuesa-600" />
-                  <span>PIN de Entrega del Cliente (Opcional)</span>
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="Ingresa los 4 dígitos..."
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-center font-mono text-lg font-black tracking-[0.4em] bg-white focus:outline-none focus:ring-2 ${
-                    isPinMatch
-                      ? 'border-emerald-500 text-emerald-700 focus:ring-emerald-400'
-                      : isPinWrong
-                      ? 'border-red-400 text-red-600 focus:ring-red-300'
-                      : 'border-trigo-300 text-chocolate-900 focus:ring-frambuesa-400'
-                  }`}
-                />
-                {isPinMatch && (
-                  <p className="text-[11px] font-bold text-emerald-700 text-center">
-                    ✅ PIN correcto — Entrega verificada con el cliente
+              {/* Verificación de PIN de 4 dígitos (OBLIGATORIO salvo que el cliente lo desactive) */}
+              <div
+                className={`p-3.5 rounded-2xl border-2 space-y-2 transition-all ${
+                  isPinDisabledByClient
+                    ? 'bg-sky-50/80 border-sky-200'
+                    : isPinValid
+                    ? 'bg-emerald-50/80 border-emerald-300'
+                    : 'bg-rose-50/60 border-rose-300 border-dashed'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-black text-chocolate-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-frambuesa-600" />
+                    <span>PIN de Entrega del Cliente</span>
+                  </label>
+                  <span
+                    className={`text-[9px] uppercase px-1.5 py-0.5 rounded-full font-black ${
+                      isPinDisabledByClient
+                        ? 'bg-sky-600 text-white'
+                        : isPinValid
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {isPinDisabledByClient
+                      ? 'Desactivado por cliente'
+                      : isPinValid
+                      ? 'Verificado ✓'
+                      : 'Obligatorio'}
+                  </span>
+                </div>
+                {isPinDisabledByClient ? (
+                  <p className="text-[11px] font-bold text-sky-900 text-center py-1">
+                    🔓 El cliente desactivó el PIN desde su enlace. Puedes completar la entrega adjuntando las fotos obligatorias.
                   </p>
-                )}
-                {isPinWrong && (
-                  <p className="text-[11px] font-bold text-red-600 text-center">
-                    ⚠️ El código no coincide. Pídele al cliente revisar su enlace de seguimiento.
+                ) : isPinAlreadyVerified ? (
+                  <p className="text-xs font-bold text-emerald-800 text-center py-1">
+                    ✅ PIN del cliente ya fue validado para este pedido.
                   </p>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Pide los 4 dígitos al cliente"
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-center font-mono text-lg font-black tracking-[0.4em] bg-white focus:outline-none focus:ring-2 ${
+                        isPinMatch
+                          ? 'border-emerald-500 text-emerald-700 focus:ring-emerald-400'
+                          : isPinWrong
+                          ? 'border-red-400 text-red-600 focus:ring-red-300'
+                          : 'border-trigo-300 text-chocolate-900 focus:ring-frambuesa-400'
+                      }`}
+                    />
+                    {isPinMatch && (
+                      <p className="text-[11px] font-bold text-emerald-700 text-center">
+                        ✅ PIN correcto — Entrega verificada con el cliente
+                      </p>
+                    )}
+                    {isPinWrong && (
+                      <p className="text-[11px] font-bold text-red-600 text-center">
+                        ⚠️ El código no coincide. Pídele al cliente el PIN de su enlace de rastreo.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1718,13 +1797,9 @@ export const DeliveryMode: React.FC = () => {
                 </button>
               </div>
 
-              {!hasAllRequiredPhotos && (
+              {!canConfirmDelivery && (
                 <p className="text-[11px] font-bold text-rose-700 text-center bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
-                  ⚠️ {!hasSalidaPhoto && !hasDeliveryPhoto
-                    ? 'Toma la foto de salida y la foto de entrega para habilitar la confirmación.'
-                    : !hasSalidaPhoto
-                    ? 'Falta la foto inicial de salida para habilitar la confirmación.'
-                    : 'Toma la foto de entrega para habilitar el botón de confirmación.'}
+                  🔒 Requisitos pendientes: {missingRequirements.join(' • ')}
                 </p>
               )}
 
@@ -1733,7 +1808,7 @@ export const DeliveryMode: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
+                      disabled={!canConfirmDelivery || isUploadingModalPhoto || isUploadingModalSalida}
                       onClick={() => finalizarEntregaConCobro(cobroModalPedido)}
                       className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                     >
@@ -1743,7 +1818,7 @@ export const DeliveryMode: React.FC = () => {
 
                     <button
                       type="button"
-                      disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
+                      disabled={!canConfirmDelivery || isUploadingModalPhoto || isUploadingModalSalida}
                       onClick={() => finalizarEntrega(cobroModalPedido.id)}
                       className="w-full py-2.5 px-4 rounded-2xl bg-canvas hover:bg-crema text-chocolate-700 font-bold text-xs border border-trigo-200 transition-all text-center disabled:opacity-45 disabled:cursor-not-allowed"
                     >
@@ -1753,7 +1828,7 @@ export const DeliveryMode: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    disabled={!hasAllRequiredPhotos || isUploadingModalPhoto || isUploadingModalSalida}
+                    disabled={!canConfirmDelivery || isUploadingModalPhoto || isUploadingModalSalida}
                     onClick={() => finalizarEntrega(cobroModalPedido.id)}
                     className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs sm:text-sm shadow-warm flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
                   >

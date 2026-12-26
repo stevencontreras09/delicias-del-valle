@@ -2884,6 +2884,8 @@ export interface OrderDeliveryTrackingMeta {
   pinVerificado?: boolean;
   pinVerificadoAt?: string;
   pinVerificadoPor?: string;
+  pinDesactivadoPorCliente?: boolean;
+  pinPreferenciaUpdatedAt?: string;
   fotoSalidaUrl?: string;
   fotoSalidaAt?: string;
   fotoEntregaUrl?: string;

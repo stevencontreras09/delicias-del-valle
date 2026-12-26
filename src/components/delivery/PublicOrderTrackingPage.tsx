@@ -7,6 +7,7 @@ import {
   fetchDriverLiveTrackingFromSupabase,
   fetchWorkshopLocationFromSupabase,
   fetchOrderDeliveryMetaFromSupabase,
+  saveOrderDeliveryMetaInSupabase,
   DriverLiveLocation,
   OrderDeliveryTrackingMeta,
 } from '../../services/supabaseService';
@@ -141,6 +142,7 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
 
   // Metadata de entrega (fotos de salida/entrega + estado de PIN)
   const [deliveryMeta, setDeliveryMeta] = useState<OrderDeliveryTrackingMeta | null>(null);
+  const [isUpdatingPinPref, setIsUpdatingPinPref] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; title: string } | null>(null);
 
   // Coordenadas del cliente geocodificadas automáticamente si el pedido solo tenía dirección escrita
@@ -726,6 +728,26 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
     ? generateClientToDriverWhatsAppUrl(pedido.repartidor_telefono, pedido)
     : '';
   const workshopWaUrl = generateClientToWorkshopWhatsAppUrl(pedido);
+  const isPinDisabledByClient = Boolean(deliveryMeta?.pinDesactivadoPorCliente);
+
+  const handleToggleClientPinRequirement = async () => {
+    if (isDeliveryStaffViewer || isEntregado || deliveryMeta?.pinVerificado || isUpdatingPinPref) return;
+    setIsUpdatingPinPref(true);
+    const nextDisabled = !isPinDisabledByClient;
+    try {
+      const saved = await saveOrderDeliveryMetaInSupabase(pedido.id, {
+        pinEntrega: deliveryPin,
+        pinDesactivadoPorCliente: nextDisabled,
+        pinPreferenciaUpdatedAt: new Date().toISOString(),
+      });
+      if (saved) {
+        setDeliveryMeta(saved);
+      }
+      setLastUpdated(new Date());
+    } finally {
+      setIsUpdatingPinPref(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-canvas text-chocolate-900 py-6 px-4 sm:px-6">
@@ -782,10 +804,10 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
                 <p className="text-xs text-sky-50 font-medium mt-0.5">
                   {liveDistanceInfo && etaClockString
                     ? `Llegada estimada en ~${liveDistanceInfo.minutes} min (${etaClockString})${
-                        !isDeliveryStaffViewer ? ` • Ten tu PIN ${deliveryPin} a mano.` : ''
+                        !isDeliveryStaffViewer && !isPinDisabledByClient ? ` • Ten tu PIN ${deliveryPin} a mano.` : ''
                       }`
                     : `Prepárate para recibir tu pedido en los próximos minutos${
-                        !isDeliveryStaffViewer ? ` • PIN: ${deliveryPin}` : ''
+                        !isDeliveryStaffViewer && !isPinDisabledByClient ? ` • PIN: ${deliveryPin}` : ''
                       }`}
                 </p>
               </div>
@@ -992,71 +1014,112 @@ export const PublicOrderTrackingPage: React.FC<PublicOrderTrackingPageProps> = (
           </div>
         )}
 
-        {/* PIN DE ENTREGA SEGURA (4 dígitos) */}
+        {/* PIN DE ENTREGA SEGURA (4 dígitos, activable/desactivable por el cliente) */}
         {isDeliveryOrder && currentStep !== -1 && (
           <div
-            className={`p-4 sm:p-5 rounded-3xl border shadow-warm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            className={`p-4 sm:p-5 rounded-3xl border shadow-warm space-y-3 ${
               deliveryMeta?.pinVerificado
                 ? 'bg-emerald-50 border-emerald-300'
+                : isPinDisabledByClient
+                ? 'bg-stone-50 border-stone-300'
                 : 'bg-white border-trigo-200'
             }`}
           >
-            <div className="flex items-center gap-3">
-              <div
-                className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-                  deliveryMeta?.pinVerificado
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-frambuesa-50 text-frambuesa-600 border border-frambuesa-200'
-                }`}
-              >
-                <KeyRound className="w-5 h-5" />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    deliveryMeta?.pinVerificado
+                      ? 'bg-emerald-600 text-white'
+                      : isPinDisabledByClient
+                      ? 'bg-stone-200 text-stone-600'
+                      : 'bg-frambuesa-50 text-frambuesa-600 border border-frambuesa-200'
+                  }`}
+                >
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-chocolate-900">
+                    {deliveryMeta?.pinVerificado
+                      ? 'Entrega Verificada con PIN Seguro'
+                      : isPinDisabledByClient
+                      ? 'PIN de Entrega Desactivado'
+                      : 'Tu PIN de Entrega Segura'}
+                  </h3>
+                  <p className="text-[11px] text-chocolate-600 mt-0.5">
+                    {deliveryMeta?.pinVerificado
+                      ? 'Tu código fue confirmado al momento de recibir el pedido.'
+                      : isPinDisabledByClient
+                      ? 'Autorizaste entregar tu pedido sin código PIN (el repartidor igual tomará foto de entrega).'
+                      : 'Entrega este código obligatorio a tu repartidor al recibir tu pedido para confirmar la entrega.'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-xs font-black uppercase tracking-wider text-chocolate-900">
-                  {deliveryMeta?.pinVerificado
-                    ? 'Entrega Verificada con PIN Seguro'
-                    : 'Tu PIN de Entrega Segura'}
-                </h3>
-                <p className="text-[11px] text-chocolate-600 mt-0.5">
-                  {deliveryMeta?.pinVerificado
-                    ? 'Tu código fue confirmado al momento de recibir el pedido.'
-                    : 'Comparte este código con tu repartidor al recibir tu pedido para confirmar la entrega.'}
-                </p>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-1.5 self-end sm:self-center">
-              {isDeliveryStaffViewer ? (
-                <div className="flex flex-col items-end gap-1">
-                  <div className="flex items-center gap-1.5">
-                    {['•', '•', '•', '•'].map((dot, i) => (
+              {!isPinDisabledByClient && (
+                <div className="flex items-center gap-1.5 self-end sm:self-center">
+                  {isDeliveryStaffViewer ? (
+                    <div className="flex flex-col items-end gap-1">
+                      <div className="flex items-center gap-1.5">
+                        {['•', '•', '•', '•'].map((dot, i) => (
+                          <span
+                            key={i}
+                            className="w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border bg-stone-100 text-stone-400 border-stone-300"
+                          >
+                            {dot}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="text-[10px] font-bold text-stone-500">
+                        Oculto para rol repartidor (solo cliente)
+                      </span>
+                    </div>
+                  ) : (
+                    deliveryPin.split('').map((digit, i) => (
                       <span
                         key={i}
-                        className="w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border bg-stone-100 text-stone-400 border-stone-300"
+                        className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
+                          deliveryMeta?.pinVerificado
+                            ? 'bg-emerald-600 text-white border-emerald-700'
+                            : 'bg-crema text-chocolate-900 border-trigo-300'
+                        }`}
                       >
-                        {dot}
+                        {digit}
                       </span>
-                    ))}
-                  </div>
-                  <span className="text-[10px] font-bold text-stone-500">
-                    Oculto para rol repartidor (solo cliente)
-                  </span>
+                    ))
+                  )}
                 </div>
-              ) : (
-                deliveryPin.split('').map((digit, i) => (
-                  <span
-                    key={i}
-                    className={`w-9 h-10 rounded-xl font-mono text-lg font-black flex items-center justify-center border shadow-2xs ${
-                      deliveryMeta?.pinVerificado
-                        ? 'bg-emerald-600 text-white border-emerald-700'
-                        : 'bg-crema text-chocolate-900 border-trigo-300'
-                    }`}
-                  >
-                    {digit}
-                  </span>
-                ))
               )}
             </div>
+
+            {/* Interruptor exclusivo del cliente para activar o desactivar el PIN */}
+            {!isEntregado && !deliveryMeta?.pinVerificado && !isDeliveryStaffViewer && (
+              <div className="pt-2.5 border-t border-trigo-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-chocolate-600 font-medium">
+                  {isPinDisabledByClient
+                    ? '¿Prefieres mayor seguridad con código al recibir?'
+                    : '¿Recibe un familiar/recepción o prefieres entregar sin PIN?'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleClientPinRequirement}
+                  disabled={isUpdatingPinPref}
+                  className={`px-3 py-1.5 rounded-xl font-bold text-[11px] transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                    isPinDisabledByClient
+                      ? 'bg-frambuesa-600 hover:bg-frambuesa-700 text-white shadow-2xs'
+                      : 'bg-white hover:bg-stone-100 text-chocolate-700 border border-trigo-300'
+                  }`}
+                >
+                  <span>
+                    {isUpdatingPinPref
+                      ? 'Guardando...'
+                      : isPinDisabledByClient
+                      ? 'Activar PIN de Seguridad'
+                      : 'Desactivar PIN de Entrega'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
